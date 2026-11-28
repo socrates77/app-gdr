@@ -1,0 +1,220 @@
+# Architettura – App GdR in Go con Discord e nebbia di guerra
+
+## Obiettivi e requisiti
+
+Un solo eseguibile Go per PC: il master lo avvia in modalità host, i giocatori in modalità client. Discord fa da ponte (chi gioca, come ci si collega) e fornisce la voce; i dati di gioco viaggiano su una connessione diretta host↔client.
+
+**Requisiti funzionali**
+
+- Il master crea una sessione da Discord e invita i giocatori con un clic.
+- Discord garantisce l'identità dei giocatori: niente account o password propri.
+- Chat vocale gestita da Discord, in un canale dedicato alla sessione.
+- Mappa a griglia con token, muri, porte e luci.
+- Nebbia di guerra: il master vede tutto, ogni giocatore riceve solo ciò che i suoi personaggi vedono o hanno già esplorato.
+- Ogni client ha una vista locale libera (zoom, pan, righello, note personali) che non tocca lo stato condiviso.
+
+**Requisiti non funzionali**
+
+- Server autoritativo: il client propone azioni, l'host le valida.
+- Nessun dato nascosto lascia mai l'host: la nebbia non si aggira modificando il client.
+- Nessun server centrale obbligatorio per l'MVP.
+- Gioco a turni: latenza sotto i 200 ms è più che sufficiente; 2–8 giocatori per sessione.
+
+## Panoramica dei componenti
+
+Tre attori: Discord (identità, inviti, voce), l'app del master che contiene bot e server autoritativo, e le app dei giocatori che tengono solo uno stato filtrato.
+
+```text
++--------------------------------- Discord ----------------------------------+
+|  [API e gateway]        [Canale testo sessione]        [Canale vocale]      |
+|  slash command,         bottone Unisciti, tiri         creato/chiuso dal bot|
++------|----------------------------|-------------------------------|---------+
+       | gateway e REST             | link gdr:// in privato        | voce (client Discord)
+       v                            v                               v
++---- App del master (host) ----+        +-------- App giocatore xN --------+
+| [Bot Discord (Bridge)]        |        | [Client di rete]                 |
+|  verifica giocatori, ticket   |        |  ticket, pinning, riconnessione  |
+|            |                  |        |            |                     |
+|            v                  |  WSS   |            v                     |
+| [Server di gioco]  <==========|========|=> [Stato locale filtrato]        |
+|  World completo, valida intent|        |  solo celle visibili/esplorate   |
+|  Nebbia: Visible/Explored     |        |  solo token nel campo visivo     |
+|            |                  |        |            |                     |
+|            v                  |        |            v                     |
+| [UI del master]               |        | [UI mappa]                       |
+|  client locale con ruolo GM   |        |  zoom, pan, righello, note       |
++-------------------------------+        +----------------------------------+
+WSS = WebSocket su TLS con certificato verificato (pinning).
+```
+
+Discord serve solo all'ingresso e alla voce; tutto lo stato di gioco viaggia sul collegamento WSS diretto, già filtrato dalla nebbia.
+
+## Ruolo di Discord: bootstrap e voce
+
+Scelta per l'MVP: un bot Discord scritto in Go e incorporato nell'app del master (opzione A). Il Social SDK (opzione B) resta una possibile evoluzione dietro la stessa interfaccia `Bridge`.
+
+| | A – Bot Discord (discordgo) | B – Discord Social SDK |
+| --- | --- | --- |
+| Linguaggio | Go puro | SDK nativo C/C++, serve cgo |
+| Identità giocatore | Discord firma l'interazione (clic sul bottone): l'ID utente arriva già verificato | Account linking OAuth2 dentro l'app |
+| Scambio indirizzo host | Il bot risponde in privato (messaggio effimero) con un link `gdr://join?...` | Metadati della lobby + game invite |
+| Voce | Canale vocale temporaneo creato dal bot, usato dal client Discord | Voce dentro l'app, nella lobby |
+| Infrastruttura | Nessuna: il bot gira nel processo del master | Nessuna, ma serve approvazione Discord per le funzioni di comunicazione in produzione |
+| Attrito iniziale | Il master crea una Discord Application e aggiunge il bot al suo server (una volta) | Integrazione C++ e build Windows con cgo |
+
+L'app non tocca mai l'audio: con l'opzione A la voce resta nel client Discord, già aperto dai giocatori. Il bot crea un canale vocale per sessione e lo elimina a fine partita.
+
+```go
+type Bridge interface {
+    CreateSession(ctx context.Context, cfg SessionConfig) (Session, error)
+    Invites() <-chan JoinRequest // giocatore Discord verificato che chiede di entrare
+    SendTicket(req JoinRequest, link string) error
+    VoiceChannel(s Session) (string, error)
+    Close(s Session) error
+}
+```
+
+Variante futura: spostare il bot su un piccolo servizio centrale. Elimina la configurazione del bot per ogni master e può fare anche da relay di rete.
+
+## Flusso di avvio sessione
+
+Un giocatore entra con due clic: il bottone su Discord e il link che riceve in privato.
+
+1. Il master avvia l'app in modalità host: parte il server di gioco, viene aperta la porta (UPnP) e generato un certificato TLS di sessione.
+2. Il bot incorporato pubblica nel canale scelto un messaggio "Sessione aperta" con bottone **Unisciti**, e crea il canale vocale della sessione.
+3. Il giocatore clicca **Unisciti**. Discord recapita al bot un'interazione con l'ID utente già verificato.
+4. Il bot controlla che l'utente sia nella lista dei giocatori (o lo mette in attesa di approvazione del master).
+5. Il bot risponde con un messaggio effimero, visibile solo a lui, contenente il link `gdr://join?addr=...&ticket=...&fp=...` e il link al canale vocale.
+   - `addr`: indirizzi candidati dell'host (IPv6, IP pubblico con porta mappata, IP LAN).
+   - `ticket`: token firmato dall'host, monouso, scadenza 10 minuti, legato all'ID Discord.
+   - `fp`: impronta SHA-256 del certificato dell'host, per il pinning.
+6. Il clic sul link apre l'app client (schema URI registrato all'installazione), che prova gli indirizzi in parallelo e tiene il primo che risponde.
+7. Il client presenta il ticket; l'host lo verifica, assegna il personaggio e invia la vista iniziale già filtrata dalla nebbia.
+8. Il giocatore entra nel canale vocale da Discord. A fine sessione il bot chiude il canale e invalida i ticket.
+
+Riconnessione: dopo il primo accesso l'host rilascia un token di sessione con durata più lunga, così un client caduto rientra senza ripassare da Discord.
+
+## Rete e protocollo host–client
+
+WebSocket su TLS verso l'host, con certificato autofirmato e impronta verificata dal client (pinning): niente CA, niente attacchi man-in-the-middle. Per un gioco a turni TCP basta; QUIC (quic-go) è un'alternativa se servirà più avanti.
+
+**Raggiungibilità dell'host (NAT)**, in ordine di tentativo:
+
+1. IPv6 diretto, quando entrambi lo hanno.
+2. Port mapping automatico via UPnP / NAT-PMP sul router del master.
+3. Port forwarding manuale (guida nelle impostazioni).
+4. Stessa LAN.
+5. Fallback futuro: relay centrale (insieme al bot centralizzato) o rete overlay tipo Tailscale (`tsnet`).
+
+**Messaggi** (JSON per l'MVP, poi msgpack o Protobuf). Ogni messaggio ha `type`, `seq` e payload.
+
+| Direzione | Messaggio | Contenuto |
+| --- | --- | --- |
+| C → H | `Hello` | ticket o token di sessione, versione protocollo |
+| H → C | `Welcome` | ID giocatore, ruolo, personaggi controllati, snapshot iniziale filtrato |
+| C → H | `Intent` | azione proposta: `MoveToken`, `OpenDoor`, `Ping`, `RollDice` |
+| H → C | `Ack` / `Reject` | esito dell'intent, con motivo |
+| H → C | `VisionDelta` | celle diventate visibili / non più visibili / esplorate |
+| H → C | `RevealChunks` | porzioni di sfondo e muri appena scoperti |
+| H → C | `EntityEnter` / `Update` / `Leave` | token che entrano, cambiano o escono dal campo visivo |
+| H ↔ C | `Chat` / `Dice` | chat di gioco e tiri, anche inoltrabili su Discord dal bot |
+| H ↔ C | `Ping` / `Pong` | keepalive e misura latenza |
+
+Lo stato condiviso ha un numero di versione: se un client perde messaggi, chiede uno snapshot nuovo invece di riapplicare la storia.
+
+## Modello mappa e nebbia di guerra
+
+La nebbia si calcola solo sull'host e filtra ciò che viene spedito: il client non riceve mai la mappa completa, quindi non può svelarla.
+
+**Mappa sull'host (`World`)**
+
+- Griglia quadrata (esagonale in seguito), celle da 5 ft.
+- Sfondo diviso in chunk da 16×16 celle, ognuno con la sua immagine.
+- Muri e porte come segmenti sui bordi delle celle (porta: aperta/chiusa/chiusa a chiave).
+- Luci con raggio; zone buie dove serve scurovisione.
+- Token con proprietario, visione (raggio, scurovisione), flag nascosto.
+- Oggetti solo-master: note, trappole, PNG invisibili.
+
+**Calcolo della visibilità**
+
+- Per ogni giocatore: unione del campo visivo dei suoi token (shadowcasting ricorsivo sulla griglia, bloccato dai muri e dalle porte chiuse), intersecato con le zone illuminate.
+- Opzione "visione di gruppo": i giocatori condividono la vista.
+- Rivelazione manuale del master: pennello che apre o richiude aree, utile per mappe senza muri.
+- Ricalcolo solo quando cambia qualcosa che conta: movimento di un token, porta, luce, rivelazione manuale.
+- Ogni giocatore ha due bitset: `Visible` (ora) ed `Explored` (memoria). La differenza con lo stato precedente diventa un `VisionDelta`.
+
+**Cosa riceve ciascuno**
+
+| Elemento | Master | Giocatore, cella visibile | Giocatore, cella esplorata | Giocatore, mai vista |
+| --- | --- | --- | --- | --- |
+| Sfondo | tutto | sì | sì, scurito | no |
+| Muri e porte | tutti | sì, stato attuale | ultimo stato visto | no |
+| Token | tutti | sì, tranne i nascosti | no (opzionale: "ultimo visto") | no |
+| Note e trappole | tutte | no | no | no |
+
+**Vista locale del client**
+
+Il client tiene una copia locale con solo ciò che ha ricevuto e la disegna in tre toni (visibile, esplorato, nero). Zoom, pan, righello, griglia e note personali vivono solo sul client e si salvano in locale. Il master ha in più "vedi come giocatore X", che applica lo stesso filtro alla sua vista.
+
+## Struttura del progetto Go e librerie
+
+Un solo modulo e un solo binario; la UI del master si collega al server locale come un client con ruolo GM, così il codice di rete si collauda sempre.
+
+```text
+gdr/
+  cmd/gdr/            main: flag --host / --join, gestione schema gdr://
+  internal/bridge/    interfaccia Bridge
+    discordbot/       implementazione con discordgo
+  internal/server/    hub delle connessioni, sessioni, validazione intent
+  internal/client/    connessione, stato locale, riconnessione
+  internal/proto/     tipi dei messaggi e codifica
+  internal/world/     mappa, token, muri, luci, regole di movimento
+  internal/fog/       shadowcasting, bitset Visible/Explored, calcolo delta
+  internal/ui/        rendering mappa e pannelli
+  internal/store/     salvataggio campagne e mappe
+  internal/netutil/   UPnP, indirizzi candidati, certificati e pinning
+```
+
+| Area | Libreria | Note |
+| --- | --- | --- |
+| Bot Discord | `github.com/bwmarrin/discordgo` | slash command, bottoni, canali vocali |
+| Rendering mappa | `github.com/hajimehoshi/ebiten/v2` | 2D, Windows/macOS/Linux |
+| UI a pannelli | `github.com/ebitenui/ebitenui` | oppure Gio, se si preferisce una UI più classica |
+| WebSocket | `github.com/coder/websocket` | contesti, zero dipendenze |
+| UPnP / NAT-PMP | `github.com/huin/goupnp` | apertura porta automatica |
+| Persistenza | `modernc.org/sqlite` | SQLite in Go puro, niente cgo |
+| Segreti | `github.com/zalando/go-keyring` | token del bot nel portachiavi di sistema |
+| Ticket firmati | `crypto/ed25519` (stdlib) | firma e verifica dei ticket |
+
+Schema URI: l'installer registra `gdr://` (registro di Windows, `.desktop` su Linux, `Info.plist` su macOS). Se l'app è già aperta, la seconda istanza passa il link alla prima tramite un socket locale.
+
+## Sicurezza, rischi e roadmap
+
+**Sicurezza**
+
+- Ticket monouso firmati Ed25519, legati a ID Discord e sessione, scadenza breve.
+- Pinning del certificato: il client accetta solo l'impronta ricevuta da Discord.
+- Ogni intent è validato sull'host (proprietà del token, distanza, muri); limiti di frequenza per connessione.
+- Token del bot mai nel codice né in chiaro su disco.
+
+| Rischio | Impatto | Mitigazione |
+| --- | --- | --- |
+| Host dietro NAT rigido / CGNAT | giocatori non si collegano | IPv6, UPnP, guida al port forwarding; relay centrale in fase 4 |
+| Configurazione del bot per ogni master | attrito iniziale | procedura guidata nell'app; bot centrale in fase 4 |
+| Mappe grandi | caricamento lento | chunk inviati solo quando scoperti, cache sul client |
+| Limiti di frequenza dell'API Discord | bot rallentato | Discord usato solo per bootstrap e voce, mai per lo stato di gioco |
+| Approvazione Social SDK | ritardo dell'opzione B | B resta opzionale dietro `Bridge` |
+
+**Roadmap**
+
+1. **Fase 1 – rete in LAN:** host e client, mappa a griglia, token, movimento autoritativo, connessione manuale con indirizzo.
+2. **Fase 2 – nebbia:** muri e porte, shadowcasting, Visible/Explored, chunk, rivelazione manuale, "vedi come giocatore".
+3. **Fase 3 – Discord:** bot incorporato, bottone Unisciti, ticket, schema `gdr://`, canale vocale, UPnP.
+4. **Fase 4 – rifinitura:** luci e scurovisione, tiri inoltrati su Discord, salvataggi di campagna, relay o bot centrale, valutazione Social SDK.
+
+**Fonti**
+
+- [Discord Social SDK – Communication features](https://docs.discord.com/developers/discord-social-sdk/core-concepts/communication-features)
+- [Discord Social SDK – Managing lobbies](https://docs.discord.com/developers/discord-social-sdk/development-guides/managing-lobbies)
+- [Discord Social SDK – Managing voice chat](https://docs.discord.com/developers/discord-social-sdk/development-guides/managing-voice-chat)
+- [DiscordGo](https://github.com/bwmarrin/discordgo)

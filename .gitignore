@@ -1,0 +1,14 @@
+# Binari
+/gdr
+/bin/
+*.exe
+
+# Test e profili
+*.test
+*.out
+coverage.*
+
+# Editor e sistema
+.DS_Store
+.idea/
+.vscode/
