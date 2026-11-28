@@ -1,0 +1,381 @@
+package server
+
+import (
+	"context"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"gdr/internal/proto"
+	"gdr/internal/world"
+)
+
+const testGMKey = "chiave-di-prova"
+
+// startServer avvia un server su una mappa 10×6 con un muro in x=4.
+func startServer(t *testing.T, mod func(*Config)) string {
+	t.Helper()
+	w, err := world.New(10, 6)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for y := 0; y < 5; y++ {
+		_ = w.SetBlocked(world.Pos{X: 4, Y: y}, true)
+	}
+	cfg := Config{World: w, GMKey: testGMKey, Spawn: world.Pos{X: 1, Y: 1}}
+	if mod != nil {
+		mod(&cfg)
+	}
+	srv, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	runDone := make(chan struct{})
+	go func() {
+		defer close(runDone)
+		_ = srv.Run(ctx)
+	}()
+	hs := httptest.NewServer(srv)
+	t.Cleanup(func() {
+		cancel()
+		<-runDone
+		hs.Close()
+	})
+	return "ws" + strings.TrimPrefix(hs.URL, "http")
+}
+
+type testClient struct {
+	t   *testing.T
+	ws  *websocket.Conn
+	seq uint64
+}
+
+func dial(t *testing.T, url string) *testClient {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	ws, _, err := websocket.Dial(ctx, url, nil)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	t.Cleanup(func() { ws.CloseNow() })
+	return &testClient{t: t, ws: ws}
+}
+
+func (c *testClient) send(msg proto.Message) uint64 {
+	c.t.Helper()
+	c.seq++
+	b, err := proto.Encode(c.seq, msg)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	c.sendRaw(b)
+	return c.seq
+}
+
+func (c *testClient) sendRaw(b []byte) {
+	c.t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := c.ws.Write(ctx, websocket.MessageText, b); err != nil {
+		c.t.Fatalf("write: %v", err)
+	}
+}
+
+func (c *testClient) recv() (proto.Message, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_, data, err := c.ws.Read(ctx)
+	if err != nil {
+		return nil, err
+	}
+	_, msg, err := proto.Decode(data)
+	return msg, err
+}
+
+// expect legge il prossimo messaggio e verifica che sia di tipo T.
+func expect[T proto.Message](t *testing.T, c *testClient) T {
+	t.Helper()
+	msg, err := c.recv()
+	if err != nil {
+		t.Fatalf("recv: %v", err)
+	}
+	m, ok := msg.(T)
+	if !ok {
+		var zero T
+		t.Fatalf("ricevuto %#v, atteso %s", msg, zero.Type())
+	}
+	return m
+}
+
+func join(t *testing.T, url, name, gmKey string) (*testClient, proto.Welcome) {
+	t.Helper()
+	c := dial(t, url)
+	c.send(proto.Hello{Proto: proto.Version, Name: name, GMKey: gmKey})
+	return c, expect[proto.Welcome](t, c)
+}
+
+func tokenIn(snap proto.Snapshot, id string) (proto.Token, bool) {
+	for _, tk := range snap.Tokens {
+		if tk.ID == id {
+			return tk, true
+		}
+	}
+	return proto.Token{}, false
+}
+
+func TestJoinPlayer(t *testing.T) {
+	url := startServer(t, nil)
+	_, wel := join(t, url, "Alice", "")
+
+	if wel.Role != proto.RolePlayer || wel.PlayerID != "p1" {
+		t.Errorf("welcome = %s/%s, atteso p1/player", wel.PlayerID, wel.Role)
+	}
+	if len(wel.Tokens) != 1 || wel.Tokens[0] != "t-p1" {
+		t.Fatalf("token controllati = %v, atteso [t-p1]", wel.Tokens)
+	}
+	snap := wel.Snapshot
+	if snap.Width != 10 || snap.Height != 6 || len(snap.Blocked) != 5 {
+		t.Errorf("snapshot %dx%d con %d celle bloccate", snap.Width, snap.Height, len(snap.Blocked))
+	}
+	tk, ok := tokenIn(snap, "t-p1")
+	if !ok || tk.Pos != (proto.Pos{X: 1, Y: 1}) || tk.OwnerID != "p1" || tk.Speed != DefaultTokenSpeed {
+		t.Errorf("token = %+v, %v", tk, ok)
+	}
+}
+
+func TestJoinBroadcastsNewToken(t *testing.T) {
+	url := startServer(t, nil)
+	alice, _ := join(t, url, "Alice", "")
+	_, wel := join(t, url, "Bob", "")
+
+	upd := expect[proto.EntityUpdate](t, alice)
+	if upd.Token.ID != "t-p2" || upd.Version != wel.Snapshot.Version {
+		t.Errorf("update = %+v, attesa versione %d", upd, wel.Snapshot.Version)
+	}
+	if len(wel.Snapshot.Tokens) != 2 {
+		t.Errorf("Bob vede %d token, attesi 2", len(wel.Snapshot.Tokens))
+	}
+}
+
+func TestJoinGM(t *testing.T) {
+	url := startServer(t, nil)
+	_, alice := join(t, url, "Alice", "")
+	_, wel := join(t, url, "Master", testGMKey)
+
+	if wel.Role != proto.RoleGM || wel.PlayerID != string(GMPlayerID) || len(wel.Tokens) != 0 {
+		t.Errorf("welcome GM = %+v", wel)
+	}
+	if wel.Snapshot.Version != alice.Snapshot.Version {
+		t.Errorf("l'ingresso del GM ha cambiato la versione: %d -> %d", alice.Snapshot.Version, wel.Snapshot.Version)
+	}
+}
+
+func TestJoinRejected(t *testing.T) {
+	tests := []struct {
+		name     string
+		noGMKey  bool // server senza chiave GM
+		first    proto.Message
+		wantCode string
+	}{
+		{"chiave GM sbagliata", false, proto.Hello{Proto: proto.Version, Name: "M", GMKey: "x"}, proto.CodeNotAllowed},
+		{"chiave GM senza GM configurato", true, proto.Hello{Proto: proto.Version, Name: "M", GMKey: testGMKey}, proto.CodeNotAllowed},
+		{"versione protocollo", false, proto.Hello{Proto: 99, Name: "Alice"}, proto.CodeVersion},
+		{"nome vuoto", false, proto.Hello{Proto: proto.Version, Name: "   "}, proto.CodeBadRequest},
+		{"nome troppo lungo", false, proto.Hello{Proto: proto.Version, Name: strings.Repeat("a", MaxNameLen+1)}, proto.CodeBadRequest},
+		{"nome non stampabile", false, proto.Hello{Proto: proto.Version, Name: "a\x00b"}, proto.CodeBadRequest},
+		{"primo messaggio non hello", false, proto.Ping{Nonce: 1}, proto.CodeBadRequest},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			url := startServer(t, func(c *Config) {
+				if tc.noGMKey {
+					c.GMKey = ""
+				}
+			})
+			c := dial(t, url)
+			c.send(tc.first)
+			rej := expect[proto.Reject](t, c)
+			if rej.Code != tc.wantCode {
+				t.Errorf("codice = %q (%s), atteso %q", rej.Code, rej.Reason, tc.wantCode)
+			}
+			if _, err := c.recv(); err == nil {
+				t.Error("la connessione è rimasta aperta dopo il rifiuto")
+			}
+		})
+	}
+}
+
+func TestJoinNameInUse(t *testing.T) {
+	url := startServer(t, nil)
+	join(t, url, "Alice", "")
+	c := dial(t, url)
+	c.send(proto.Hello{Proto: proto.Version, Name: "Alice"})
+	if rej := expect[proto.Reject](t, c); rej.Code != proto.CodeNameInUse {
+		t.Errorf("codice = %q, atteso %q", rej.Code, proto.CodeNameInUse)
+	}
+}
+
+func TestMove(t *testing.T) {
+	url := startServer(t, nil)
+	alice, _ := join(t, url, "Alice", "")
+	bob, bwel := join(t, url, "Bob", "")
+	expect[proto.EntityUpdate](t, alice) // ingresso di Bob
+	bobTok, _ := tokenIn(bwel.Snapshot, "t-p2")
+
+	// Alice muove il proprio token: update a entrambi, poi Ack ad Alice.
+	dest := proto.Pos{X: 3, Y: 3}
+	seq := alice.send(proto.Intent{MoveToken: &proto.MoveToken{TokenID: "t-p1", To: dest}})
+	for _, c := range []*testClient{alice, bob} {
+		upd := expect[proto.EntityUpdate](t, c)
+		if upd.Token.ID != "t-p1" || upd.Token.Pos != dest {
+			t.Errorf("update = %+v", upd)
+		}
+	}
+	if ack := expect[proto.Ack](t, alice); ack.Ref != seq {
+		t.Errorf("ack.ref = %d, atteso %d", ack.Ref, seq)
+	}
+
+	// Alice prova a muovere il token di Bob: Reject solo ad Alice.
+	seq = alice.send(proto.Intent{MoveToken: &proto.MoveToken{TokenID: "t-p2", To: proto.Pos{X: 0, Y: 5}}})
+	rej := expect[proto.Reject](t, alice)
+	if rej.Ref != seq || rej.Code != proto.CodeNotAllowed {
+		t.Errorf("reject = %+v, atteso ref %d codice %s", rej, seq, proto.CodeNotAllowed)
+	}
+
+	// Movimento troppo lungo e su casella bloccata.
+	alice.send(proto.Intent{MoveToken: &proto.MoveToken{TokenID: "t-p1", To: proto.Pos{X: 9, Y: 0}}})
+	if rej := expect[proto.Reject](t, alice); rej.Code != proto.CodeTooFar {
+		t.Errorf("codice = %q, atteso %q", rej.Code, proto.CodeTooFar)
+	}
+	alice.send(proto.Intent{MoveToken: &proto.MoveToken{TokenID: "t-p1", To: proto.Pos{X: 4, Y: 2}}})
+	if rej := expect[proto.Reject](t, alice); rej.Code != proto.CodeBlocked {
+		t.Errorf("codice = %q, atteso %q", rej.Code, proto.CodeBlocked)
+	}
+
+	// Il token di Bob non si è mosso, e Bob non ha ricevuto nulla dai rifiuti.
+	bob.send(proto.SnapshotRequest{})
+	snap := expect[proto.Snapshot](t, bob)
+	if tk, _ := tokenIn(snap, "t-p2"); tk.Pos != bobTok.Pos {
+		t.Errorf("token di Bob in %v, atteso %v", tk.Pos, bobTok.Pos)
+	}
+
+	// Il GM può muovere il token di Bob.
+	gm, _ := join(t, url, "Master", testGMKey)
+	seq = gm.send(proto.Intent{MoveToken: &proto.MoveToken{TokenID: "t-p2", To: proto.Pos{X: 0, Y: 4}}})
+	expect[proto.EntityUpdate](t, gm)
+	if ack := expect[proto.Ack](t, gm); ack.Ref != seq {
+		t.Errorf("ack GM = %+v", ack)
+	}
+}
+
+func TestBadMessageKeepsConnection(t *testing.T) {
+	url := startServer(t, nil)
+	alice, _ := join(t, url, "Alice", "")
+
+	alice.sendRaw([]byte(`{"type":"teleport","seq":5}`))
+	if rej := expect[proto.Reject](t, alice); rej.Code != proto.CodeBadRequest {
+		t.Errorf("codice = %q, atteso %q", rej.Code, proto.CodeBadRequest)
+	}
+	alice.send(proto.Hello{Proto: proto.Version, Name: "Alice"})
+	if rej := expect[proto.Reject](t, alice); rej.Code != proto.CodeBadRequest {
+		t.Errorf("secondo hello: codice = %q", rej.Code)
+	}
+	alice.send(proto.Ping{Nonce: 42})
+	if pong := expect[proto.Pong](t, alice); pong.Nonce != 42 {
+		t.Errorf("pong = %+v", pong)
+	}
+}
+
+func TestRejoinKeepsToken(t *testing.T) {
+	url := startServer(t, nil)
+	alice, _ := join(t, url, "Alice", "")
+	dest := proto.Pos{X: 2, Y: 3}
+	alice.send(proto.Intent{MoveToken: &proto.MoveToken{TokenID: "t-p1", To: dest}})
+	expect[proto.EntityUpdate](t, alice)
+	expect[proto.Ack](t, alice)
+	alice.ws.Close(websocket.StatusNormalClosure, "")
+
+	// Il server può non aver ancora visto la chiusura: riprova finché il
+	// nome non torna libero.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		c := dial(t, url)
+		c.send(proto.Hello{Proto: proto.Version, Name: "Alice"})
+		msg, err := c.recv()
+		if err != nil {
+			t.Fatalf("recv: %v", err)
+		}
+		if rej, ok := msg.(proto.Reject); ok && rej.Code == proto.CodeNameInUse && time.Now().Before(deadline) {
+			time.Sleep(20 * time.Millisecond)
+			continue
+		}
+		wel, ok := msg.(proto.Welcome)
+		if !ok {
+			t.Fatalf("ricevuto %#v, atteso Welcome", msg)
+		}
+		if wel.PlayerID != "p1" || len(wel.Tokens) != 1 || wel.Tokens[0] != "t-p1" {
+			t.Errorf("welcome = %+v", wel)
+		}
+		if len(wel.Snapshot.Tokens) != 1 {
+			t.Errorf("rientrando è stato creato un nuovo token: %+v", wel.Snapshot.Tokens)
+		}
+		if tk, _ := tokenIn(wel.Snapshot, "t-p1"); tk.Pos != dest {
+			t.Errorf("token in %v, atteso %v", tk.Pos, dest)
+		}
+		return
+	}
+}
+
+func TestReadTimeoutClosesIdleClient(t *testing.T) {
+	url := startServer(t, func(c *Config) { c.ReadTimeout = 100 * time.Millisecond })
+	alice, _ := join(t, url, "Alice", "")
+	if _, err := alice.recv(); err == nil {
+		t.Fatal("il client inattivo non è stato scollegato")
+	}
+}
+
+// Con un filtro di visibilità attivo, nessun messaggio verso il client
+// (Welcome, Snapshot, EntityUpdate) deve contenere token non visibili.
+func TestVisibilityFilterNoLeak(t *testing.T) {
+	ownOnly := func(viewer world.PlayerID, role world.Role, tk world.Token) bool {
+		return role == world.RoleGM || tk.OwnerID == viewer
+	}
+	url := startServer(t, func(c *Config) { c.Visible = ownOnly })
+
+	alice, awel := join(t, url, "Alice", "")
+	bob, bwel := join(t, url, "Bob", "")
+
+	for name, snap := range map[string]proto.Snapshot{"Alice": awel.Snapshot, "Bob": bwel.Snapshot} {
+		owner := map[string]string{"Alice": "p1", "Bob": "p2"}[name]
+		for _, tk := range snap.Tokens {
+			if tk.OwnerID != owner {
+				t.Errorf("Welcome di %s contiene il token altrui %s", name, tk.ID)
+			}
+		}
+	}
+
+	// Alice si muove: Bob non deve ricevere l'update. Il Pong deve essere il
+	// primo messaggio che Bob riceve.
+	alice.send(proto.Intent{MoveToken: &proto.MoveToken{TokenID: "t-p1", To: proto.Pos{X: 3, Y: 3}}})
+	expect[proto.EntityUpdate](t, alice)
+	expect[proto.Ack](t, alice)
+	bob.send(proto.Ping{Nonce: 7})
+	expect[proto.Pong](t, bob)
+
+	bob.send(proto.SnapshotRequest{})
+	snap := expect[proto.Snapshot](t, bob)
+	if len(snap.Tokens) != 1 || snap.Tokens[0].ID != "t-p2" {
+		t.Errorf("Snapshot di Bob = %+v, atteso solo t-p2", snap.Tokens)
+	}
+
+	// Il GM vede tutto.
+	_, gwel := join(t, url, "Master", testGMKey)
+	if len(gwel.Snapshot.Tokens) != 2 {
+		t.Errorf("il GM vede %d token, attesi 2", len(gwel.Snapshot.Tokens))
+	}
+}
