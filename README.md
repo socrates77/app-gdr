@@ -33,10 +33,9 @@ voce: lo stato di gioco viaggia sempre sul collegamento diretto host↔client.
 go build -o gdr ./cmd/gdr
 ```
 
-Uso previsto a fine Fase 1 (le modalità sono ancora in sviluppo):
-
 ```sh
-# Master: avvia server e UI GM sulla porta 7777
+# Master: avvia server e UI GM sulla porta 7777 (tutte le interfacce).
+# All'avvio stampa gli indirizzi LAN da comunicare ai giocatori.
 ./gdr --host :7777
 
 # Giocatori, sulla stessa rete
@@ -44,8 +43,28 @@ Uso previsto a fine Fase 1 (le modalità sono ancora in sviluppo):
 ./gdr --join 192.168.1.10:7777 --name Bob
 ```
 
-Comandi della mappa: clic su un token e poi su una casella per proporre il
-movimento; rotella per lo zoom; tasto destro trascinato per il pan.
+| Opzione | Significato |
+| --- | --- |
+| `--host indirizzo` | avvia l'host in ascolto (es. `:7777`, `127.0.0.1:7777`) |
+| `--join host:porta` | collegati a un host |
+| `--name nome` | nome del giocatore; obbligatorio con `--join`, con `--host` è il nome del master (predefinito `Master`) |
+| `--no-ui` | con `--host`: solo server, senza finestra del master |
+| `--log livello` | `debug`, `info` (predefinito), `warn`, `error` |
+
+Mappa di prova: 20×15 con alcuni muri; ogni giocatore che entra per la prima
+volta riceve un token vicino al punto di partenza (velocità 6 caselle).
+Se l'host è su un'altra macchina, va aperta la porta TCP nel firewall.
+
+Comandi della mappa:
+
+| Azione | Comando |
+| --- | --- |
+| selezionare un proprio token | clic sinistro sul token (il GM può selezionare tutti) |
+| proporre un movimento | clic sinistro sulla casella di destinazione |
+| annullare la selezione | Esc, oppure clic di nuovo sul token |
+| zoom | rotella |
+| pan | tasto destro trascinato |
+| ricentrare la mappa | C |
 
 ## Sviluppo
 
