@@ -70,7 +70,7 @@ cmd/gdr/            main: flag --host / --join
 internal/world/     mappa a griglia, token, regole di movimento (BFS)
 internal/proto/     busta JSON e messaggi host↔client
 internal/server/    WebSocket, loop che possiede il World, hub, filtro di visibilità
-internal/client/    connessione, stato locale, riconnessione      (in arrivo)
+internal/client/    connessione, stato locale immutabile, riconnessione con backoff
 internal/ui/        rendering con Ebitengine                       (in arrivo)
 docs/               architettura e avanzamento
 ```
