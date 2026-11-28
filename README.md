@@ -72,6 +72,7 @@ internal/proto/     busta JSON e messaggi host↔client
 internal/server/    WebSocket, loop che possiede il World, hub, filtro di visibilità
 internal/client/    connessione, stato locale immutabile, riconnessione con backoff
 internal/ui/        rendering con Ebitengine                       (in arrivo)
+internal/integration/ test di integrazione host+client su rete in memoria
 docs/               architettura e avanzamento
 ```
 

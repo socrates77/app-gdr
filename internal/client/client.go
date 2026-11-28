@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/http"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -38,7 +39,8 @@ var ErrRejected = errors.New("ingresso rifiutato dall'host")
 type Config struct {
 	URL          string // es. ws://192.168.1.10:7777/ws (vedi URLFromAddr)
 	Name         string
-	GMKey        string // solo per la UI del master
+	GMKey        string       // solo per la UI del master
+	HTTPClient   *http.Client // nil = http.DefaultClient; i test lo usano per la rete in memoria
 	Logger       *slog.Logger
 	PingInterval time.Duration
 	ReadTimeout  time.Duration // 0 = 3 × PingInterval
@@ -191,7 +193,7 @@ func (c *Client) session(ctx context.Context) (welcomed bool, err error) {
 	defer cancel()
 
 	dctx, dcancel := context.WithTimeout(ctx, c.cfg.DialTimeout)
-	ws, _, err := websocket.Dial(dctx, c.cfg.URL, nil)
+	ws, _, err := websocket.Dial(dctx, c.cfg.URL, &websocket.DialOptions{HTTPClient: c.cfg.HTTPClient})
 	dcancel()
 	if err != nil {
 		return false, fmt.Errorf("dial: %w", err)
