@@ -76,6 +76,10 @@ func (s *State) Controls(id string) bool {
 	return s.own[id]
 }
 
+// NewState costruisce lo stato che il client avrebbe dopo il Welcome dato.
+// Serve soprattutto ai test della UI.
+func NewState(w proto.Welcome) *State { return fromWelcome(w) }
+
 // fromWelcome costruisce lo stato iniziale di una sessione.
 func fromWelcome(w proto.Welcome) *State {
 	s := fromSnapshot(w.Snapshot, nil)

@@ -22,7 +22,7 @@ voce: lo stato di gioco viaggia sempre sul collegamento diretto host↔client.
 
 ## Requisiti
 
-- Go 1.23 o successivo.
+- Go 1.25 o successivo (richiesto da Ebitengine v2.10).
 - Per la UI (Ebitengine): su macOS e Windows nessun requisito aggiuntivo; su
   Linux servono le librerie di sviluppo X11/OpenGL (vedi la
   [guida di Ebitengine](https://ebitengine.org/en/documents/install.html)).
@@ -71,7 +71,7 @@ internal/world/     mappa a griglia, token, regole di movimento (BFS)
 internal/proto/     busta JSON e messaggi host↔client
 internal/server/    WebSocket, loop che possiede il World, hub, filtro di visibilità
 internal/client/    connessione, stato locale immutabile, riconnessione con backoff
-internal/ui/        rendering con Ebitengine                       (in arrivo)
+internal/ui/        finestra Ebitengine: griglia, token, selezione, zoom e pan
 internal/integration/ test di integrazione host+client su rete in memoria
 docs/               architettura e avanzamento
 ```
