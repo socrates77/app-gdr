@@ -33,6 +33,8 @@ go test ./...     # con -race per server/ e client/
 ## Modo di lavorare
 
 - Una fase della roadmap alla volta; dentro la fase, passi piccoli con un commit ciascuno.
+- **Non si lavora su `main`.** Ogni passo ha il suo feature branch, creato da `main` aggiornato e chiamato `fase<N>/<descrizione-breve>` (es. `fase1/progress-md`). Niente commit diretti su `main`: ci si arriva solo con il merge del branch, dopo l'ok dell'utente e con i controlli di "Prima di ogni commit" passati.
+- **Pubblicazione senza pull request.** Il merge si fa in locale con `git merge --no-ff <branch>` su `main`; poi si pubblicano su `origin` sia `main` sia il feature branch (`git push origin main <branch>`).
 - Scrivi i test insieme al codice: test di tabella per `world` e `fog`, test di integrazione host+client in memoria per `server` e `client`.
 - A fine fase aggiorna `docs/PROGRESS.md` con: cosa è stato fatto, come provarlo a mano, cosa resta aperto.
 - Messaggi di commit e commenti in italiano; identificatori Go in inglese.
