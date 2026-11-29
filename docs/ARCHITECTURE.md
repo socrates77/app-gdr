@@ -110,7 +110,7 @@ WebSocket su TLS verso l'host, con certificato autofirmato e impronta verificata
 
 | Direzione | Messaggio | Contenuto |
 | --- | --- | --- |
-| C → H | `Hello` | ticket o token di sessione, versione protocollo |
+| C → H | `Hello` | ticket o token di sessione, versione protocollo (Fase 1: nome e, solo per la UI del master, chiave GM) |
 | H → C | `Welcome` | ID giocatore, ruolo, personaggi controllati, snapshot iniziale filtrato |
 | C → H | `Intent` | azione proposta: `MoveToken`, `OpenDoor`, `Ping`, `RollDice` |
 | H → C | `Ack` / `Reject` | esito dell'intent, con motivo |
@@ -118,9 +118,17 @@ WebSocket su TLS verso l'host, con certificato autofirmato e impronta verificata
 | H → C | `RevealChunks` | porzioni di sfondo e muri appena scoperti |
 | H → C | `EntityEnter` / `Update` / `Leave` | token che entrano, cambiano o escono dal campo visivo |
 | H ↔ C | `Chat` / `Dice` | chat di gioco e tiri, anche inoltrabili su Discord dal bot |
+| C → H | `SnapshotRequest` | richiesta di uno `Snapshot` completo (versione persa) |
+| H → C | `Snapshot` | vista completa già filtrata: dimensioni, celle, token, versione |
 | H ↔ C | `Ping` / `Pong` | keepalive e misura latenza |
 
 Lo stato condiviso ha un numero di versione: se un client perde messaggi, chiede uno snapshot nuovo invece di riapplicare la storia.
+
+**Fase 1 (implementata).** WebSocket in chiaro su `/ws`, busta JSON `{type, seq, payload}`; `Ack`/`Reject` rimandano con `ref` al `seq` dell'intent, `Reject` ha un `code` stabile e un `reason` leggibile. Dei messaggi sulle entità esiste solo `EntityUpdate` (`EntityEnter`/`Leave` arrivano con la nebbia). Ogni `EntityUpdate` porta la versione del mondo dopo la modifica: un salto fa chiedere uno `SnapshotRequest`.
+
+- **Ruolo GM.** All'avvio l'host genera una chiave casuale (mai nei log) e la passa alla propria UI, che la presenta nell'`Hello` passando comunque dal WebSocket. Solo chi la presenta è GM; una chiave sbagliata è un rifiuto, non un ingresso come giocatore.
+- **Identità.** Il nome: rientrando con lo stesso nome si ritrovano giocatore e token; due connessioni attive con lo stesso nome non sono ammesse. Dalla Fase 3 lo sostituiscono ticket e token di sessione.
+- **Unica uscita.** Tutti i messaggi verso un client passano da `server.send`, che chiama `viewFor`: in Fase 1 il filtro (`server.Visibility`) lascia vedere tutto, dalla Fase 2 chiamerà `internal/fog`. Un tipo di messaggio non gestito esplicitamente in `viewFor` viene scartato.
 
 ## Modello mappa e nebbia di guerra
 
@@ -132,7 +140,8 @@ La nebbia si calcola solo sull'host e filtra ciò che viene spedito: il client n
 - Sfondo diviso in chunk da 16×16 celle, ognuno con la sua immagine.
 - Muri e porte come segmenti sui bordi delle celle (porta: aperta/chiusa/chiusa a chiave).
 - Luci con raggio; zone buie dove serve scurovisione.
-- Token con proprietario, visione (raggio, scurovisione), flag nascosto.
+- Token con proprietario, velocità, visione (raggio, scurovisione), flag nascosto.
+- Movimento (Fase 1): 8 direzioni, ogni passo costa 1, le diagonali non tagliano lo spigolo di una cella bloccata; gli altri token non bloccano il passaggio, solo la destinazione. Il GM muove tutti i token ma rispetta la velocità.
 - Oggetti solo-master: note, trappole, PNG invisibili.
 
 **Calcolo della visibilità**
@@ -158,7 +167,7 @@ Il client tiene una copia locale con solo ciò che ha ricevuto e la disegna in t
 
 ## Struttura del progetto Go e librerie
 
-Un solo modulo e un solo binario; la UI del master si collega al server locale come un client con ruolo GM, così il codice di rete si collauda sempre.
+Un solo modulo e un solo binario; la UI del master si collega al server locale come un client con ruolo GM, così il codice di rete si collauda sempre. Versione minima di Go: 1.25, richiesta da Ebitengine v2.10.
 
 ```text
 gdr/
@@ -173,13 +182,14 @@ gdr/
   internal/ui/        rendering mappa e pannelli
   internal/store/     salvataggio campagne e mappe
   internal/netutil/   UPnP, indirizzi candidati, certificati e pinning
+  internal/integration/ solo test: host e client veri su rete in memoria
 ```
 
 | Area | Libreria | Note |
 | --- | --- | --- |
 | Bot Discord | `github.com/bwmarrin/discordgo` | slash command, bottoni, canali vocali |
 | Rendering mappa | `github.com/hajimehoshi/ebiten/v2` | 2D, Windows/macOS/Linux |
-| UI a pannelli | `github.com/ebitenui/ebitenui` | oppure Gio, se si preferisce una UI più classica |
+| UI a pannelli | `github.com/ebitenui/ebitenui` | oppure Gio, se si preferisce una UI più classica; non usata in Fase 1 |
 | WebSocket | `github.com/coder/websocket` | contesti, zero dipendenze |
 | UPnP / NAT-PMP | `github.com/huin/goupnp` | apertura porta automatica |
 | Persistenza | `modernc.org/sqlite` | SQLite in Go puro, niente cgo |
