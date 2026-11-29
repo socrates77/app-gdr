@@ -6,8 +6,9 @@ avviano in modalità **client** e si collegano direttamente all'host.
 Discord (dalla Fase 3) servirà solo per l'ingresso nella sessione e per la
 voce: lo stato di gioco viaggia sempre sul collegamento diretto host↔client.
 
-> **Stato:** Fase 1 – rete in LAN, in corso. Vedi [Roadmap](#roadmap) e
-> `docs/PROGRESS.md` (a fine fase).
+> **Stato:** Fase 1 – rete in LAN completata. Prova a mano, punti aperti e
+> avanzamento in [`docs/PROGRESS.md`](docs/PROGRESS.md); prossima: Fase 2 –
+> nebbia (vedi [Roadmap](#roadmap)).
 
 ## Principi
 
