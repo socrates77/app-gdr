@@ -32,17 +32,38 @@ func TestDemoWorld(t *testing.T) {
 	}
 }
 
-func TestParseMapErrors(t *testing.T) {
-	tests := map[string][]string{
-		"vuota":            nil,
-		"righe disuguali":  {"S..", ".."},
-		"carattere strano": {"S.x"},
-		"senza spawn":      {"..."},
+func TestDemoRooms(t *testing.T) {
+	w, spawn, err := demoWorld()
+	if err != nil {
+		t.Fatal(err)
 	}
-	for name, rows := range tests {
-		if _, _, err := parseMap(rows); err == nil {
-			t.Errorf("%s: nessun errore", name)
+	if spawn != (world.Pos{X: 2, Y: 2}) {
+		t.Errorf("spawn = %v", spawn)
+	}
+	kinds := map[world.Edge]int{}
+	for _, e := range w.Edges() {
+		kinds[e.Edge]++
+	}
+	if kinds[world.EdgeDoorClosed] != 4 || kinds[world.EdgeDoorOpen] != 1 || kinds[world.EdgeDoorLocked] != 1 {
+		t.Errorf("porte = %v", kinds)
+	}
+	// Con le porte chiuse, dalla sala di partenza non si esce: tutte le
+	// caselle raggiungibili hanno x < 7 e y < 6.
+	for i := 0; i < 42; i++ {
+		p, ok := w.FreeCellNear(spawn)
+		if !ok {
+			t.Fatalf("sala piena dopo %d token", i)
 		}
+		if p.X >= 7 || p.Y >= 6 {
+			t.Fatalf("token %d in %v, fuori dalla sala", i, p)
+		}
+		id := world.TokenID(rune(0x100 + i))
+		if err := w.AddToken(world.Token{ID: id, Pos: p}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if p, ok := w.FreeCellNear(spawn); ok {
+		t.Errorf("la sala ha più di 42 caselle: %v", p)
 	}
 }
 
