@@ -103,7 +103,7 @@ func fromSnapshot(snap proto.Snapshot, prev *State) *State {
 	s.Version = snap.Version
 	s.Width, s.Height = snap.Width, snap.Height
 	s.blocked = make([]bool, max(0, snap.Width*snap.Height))
-	for _, p := range snap.Blocked {
+	for _, p := range snap.Blocked.Cells() {
 		if p.X >= 0 && p.Y >= 0 && p.X < snap.Width && p.Y < snap.Height {
 			s.blocked[p.Y*snap.Width+p.X] = true
 		}

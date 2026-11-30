@@ -139,8 +139,8 @@ func TestJoinPlayer(t *testing.T) {
 		t.Fatalf("token controllati = %v, atteso [t-p1]", wel.Tokens)
 	}
 	snap := wel.Snapshot
-	if snap.Width != 10 || snap.Height != 6 || len(snap.Blocked) != 5 {
-		t.Errorf("snapshot %dx%d con %d celle bloccate", snap.Width, snap.Height, len(snap.Blocked))
+	if snap.Width != 10 || snap.Height != 6 || snap.Blocked.Len() != 5 {
+		t.Errorf("snapshot %dx%d con %d celle bloccate", snap.Width, snap.Height, snap.Blocked.Len())
 	}
 	tk, ok := tokenIn(snap, "t-p1")
 	if !ok || tk.Pos != (proto.Pos{X: 1, Y: 1}) || tk.OwnerID != "p1" || tk.Speed != DefaultTokenSpeed {

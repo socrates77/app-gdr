@@ -499,13 +499,15 @@ func (s *Server) visible(c *conn, t proto.Token) bool {
 func (s *Server) snapshot() proto.Snapshot {
 	w, h := s.w.Size()
 	snap := proto.Snapshot{Version: s.w.Version(), Width: w, Height: h}
+	var blocked []proto.Pos
 	for y := 0; y < h; y++ {
 		for x := 0; x < w; x++ {
 			if s.w.Blocked(world.Pos{X: x, Y: y}) {
-				snap.Blocked = append(snap.Blocked, proto.Pos{X: x, Y: y})
+				blocked = append(blocked, proto.Pos{X: x, Y: y})
 			}
 		}
 	}
+	snap.Blocked = proto.AreaOf(blocked)
 	for _, t := range s.w.Tokens() {
 		snap.Tokens = append(snap.Tokens, tokenToProto(t))
 	}
