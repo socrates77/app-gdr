@@ -261,20 +261,22 @@ func (c *Client) session(ctx context.Context) (welcomed bool, err error) {
 			pending[s] = cmd.move.TokenID
 		case m := <-in:
 			switch msg := m.msg.(type) {
-			case proto.EntityUpdate:
+			case proto.EntityUpdate, proto.EntityEnter, proto.EntityLeave,
+				proto.VisionDelta, proto.RevealChunks:
 				cur := c.State()
+				v := versionOf(msg)
 				switch {
-				case awaitingSnapshot || msg.Version <= cur.Version:
+				case awaitingSnapshot || v <= cur.Version:
 					// Già incluso nello snapshot in arrivo, oppure vecchio.
-				case msg.Version != cur.Version+1:
+				case v != cur.Version+1:
 					c.log.Info("aggiornamento perso, chiedo uno snapshot",
-						"locale", cur.Version, "ricevuto", msg.Version)
+						"locale", cur.Version, "ricevuto", v)
 					if _, err := write(proto.SnapshotRequest{}); err != nil {
 						return true, err
 					}
 					awaitingSnapshot = true
 				default:
-					c.state.Store(cur.withToken(msg.Token, msg.Version))
+					c.state.Store(cur.apply(msg))
 				}
 			case proto.Snapshot:
 				awaitingSnapshot = false

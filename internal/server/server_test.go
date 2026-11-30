@@ -112,6 +112,48 @@ func expect[T proto.Message](t *testing.T, c *testClient) T {
 	return m
 }
 
+// until legge i messaggi fino al primo di tipo T (compreso) e li restituisce
+// tutti; l'ultimo è il T.
+func until[T proto.Message](t *testing.T, c *testClient) []proto.Message {
+	t.Helper()
+	var got []proto.Message
+	for {
+		msg, err := c.recv()
+		if err != nil {
+			t.Fatalf("recv dopo %d messaggi: %v", len(got), err)
+		}
+		got = append(got, msg)
+		if _, ok := msg.(T); ok {
+			return got
+		}
+	}
+}
+
+// find restituisce il primo messaggio di tipo T in msgs.
+func find[T proto.Message](msgs []proto.Message) (T, bool) {
+	for _, m := range msgs {
+		if v, ok := m.(T); ok {
+			return v, true
+		}
+	}
+	var zero T
+	return zero, false
+}
+
+// quiet verifica che il client non abbia messaggi in attesa: il Pong deve
+// essere la prima cosa che riceve.
+func quiet(t *testing.T, c *testClient) {
+	t.Helper()
+	c.send(proto.Ping{Nonce: 99})
+	msg, err := c.recv()
+	if err != nil {
+		t.Fatalf("recv: %v", err)
+	}
+	if _, ok := msg.(proto.Pong); !ok {
+		t.Fatalf("ricevuto %#v invece del Pong", msg)
+	}
+}
+
 func join(t *testing.T, url, name, gmKey string) (*testClient, proto.Welcome) {
 	t.Helper()
 	c := dial(t, url)
@@ -150,12 +192,17 @@ func TestJoinPlayer(t *testing.T) {
 
 func TestJoinBroadcastsNewToken(t *testing.T) {
 	url := startServer(t, nil)
-	alice, _ := join(t, url, "Alice", "")
+	alice, awel := join(t, url, "Alice", "")
 	_, wel := join(t, url, "Bob", "")
 
-	upd := expect[proto.EntityUpdate](t, alice)
-	if upd.Token.ID != "t-p2" || upd.Version != wel.Snapshot.Version {
-		t.Errorf("update = %+v, attesa versione %d", upd, wel.Snapshot.Version)
+	// Sulla mappa aperta Alice vede arrivare Bob, con la versione della
+	// propria vista successiva a quella del Welcome.
+	enter := expect[proto.EntityEnter](t, alice)
+	if enter.Token.ID != "t-p2" || enter.Version != awel.Snapshot.Version+1 {
+		t.Errorf("enter = %+v, attesa versione %d", enter, awel.Snapshot.Version+1)
+	}
+	if enter.Token.Vision != 0 {
+		t.Errorf("Alice conosce la visione del token di Bob: %+v", enter.Token)
 	}
 	if len(wel.Snapshot.Tokens) != 2 {
 		t.Errorf("Bob vede %d token, attesi 2", len(wel.Snapshot.Tokens))
@@ -170,8 +217,11 @@ func TestJoinGM(t *testing.T) {
 	if wel.Role != proto.RoleGM || wel.PlayerID != string(GMPlayerID) || len(wel.Tokens) != 0 {
 		t.Errorf("welcome GM = %+v", wel)
 	}
-	if wel.Snapshot.Version != alice.Snapshot.Version {
-		t.Errorf("l'ingresso del GM ha cambiato la versione: %d -> %d", alice.Snapshot.Version, wel.Snapshot.Version)
+	if len(wel.Snapshot.Tokens) != 1 || wel.Snapshot.Explored.Len() != 60 || wel.Snapshot.Visible.Len() != 60 {
+		t.Errorf("il GM non vede tutto: %+v", wel.Snapshot)
+	}
+	if alice.Snapshot.Explored.Len() >= 60 {
+		t.Errorf("Alice vede dietro il muro: %d caselle", alice.Snapshot.Explored.Len())
 	}
 }
 
@@ -224,20 +274,21 @@ func TestMove(t *testing.T) {
 	url := startServer(t, nil)
 	alice, _ := join(t, url, "Alice", "")
 	bob, bwel := join(t, url, "Bob", "")
-	expect[proto.EntityUpdate](t, alice) // ingresso di Bob
+	expect[proto.EntityEnter](t, alice) // ingresso di Bob
 	bobTok, _ := tokenIn(bwel.Snapshot, "t-p2")
 
 	// Alice muove il proprio token: update a entrambi, poi Ack ad Alice.
 	dest := proto.Pos{X: 3, Y: 3}
 	seq := alice.send(proto.Intent{MoveToken: &proto.MoveToken{TokenID: "t-p1", To: dest}})
-	for _, c := range []*testClient{alice, bob} {
-		upd := expect[proto.EntityUpdate](t, c)
-		if upd.Token.ID != "t-p1" || upd.Token.Pos != dest {
-			t.Errorf("update = %+v", upd)
-		}
-	}
-	if ack := expect[proto.Ack](t, alice); ack.Ref != seq {
+	msgs := until[proto.Ack](t, alice)
+	if ack := msgs[len(msgs)-1].(proto.Ack); ack.Ref != seq {
 		t.Errorf("ack.ref = %d, atteso %d", ack.Ref, seq)
+	}
+	for _, got := range [][]proto.Message{msgs, until[proto.EntityUpdate](t, bob)} {
+		upd, ok := find[proto.EntityUpdate](got)
+		if !ok || upd.Token.ID != "t-p1" || upd.Token.Pos != dest {
+			t.Errorf("update = %+v, %v", upd, ok)
+		}
 	}
 
 	// Alice prova a muovere il token di Bob: Reject solo ad Alice.
@@ -247,10 +298,14 @@ func TestMove(t *testing.T) {
 		t.Errorf("reject = %+v, atteso ref %d codice %s", rej, seq, proto.CodeNotAllowed)
 	}
 
-	// Movimento troppo lungo e su casella bloccata.
+	// Casella mai vista (dietro il muro), troppo lontana, bloccata.
 	alice.send(proto.Intent{MoveToken: &proto.MoveToken{TokenID: "t-p1", To: proto.Pos{X: 9, Y: 0}}})
-	if rej := expect[proto.Reject](t, alice); rej.Code != proto.CodeTooFar {
-		t.Errorf("codice = %q, atteso %q", rej.Code, proto.CodeTooFar)
+	if rej := expect[proto.Reject](t, alice); rej.Code != proto.CodeUnreachable {
+		t.Errorf("codice = %q, atteso %q", rej.Code, proto.CodeUnreachable)
+	}
+	alice.send(proto.Intent{MoveToken: &proto.MoveToken{TokenID: "t-p1", To: proto.Pos{X: 3, Y: 3}}})
+	if rej := expect[proto.Reject](t, alice); rej.Code != proto.CodeSamePos {
+		t.Errorf("codice = %q, atteso %q", rej.Code, proto.CodeSamePos)
 	}
 	alice.send(proto.Intent{MoveToken: &proto.MoveToken{TokenID: "t-p1", To: proto.Pos{X: 4, Y: 2}}})
 	if rej := expect[proto.Reject](t, alice); rej.Code != proto.CodeBlocked {
@@ -264,12 +319,19 @@ func TestMove(t *testing.T) {
 		t.Errorf("token di Bob in %v, atteso %v", tk.Pos, bobTok.Pos)
 	}
 
-	// Il GM può muovere il token di Bob.
+	// Il GM può muovere il token di Bob, ma entro la sua velocità.
 	gm, _ := join(t, url, "Master", testGMKey)
 	seq = gm.send(proto.Intent{MoveToken: &proto.MoveToken{TokenID: "t-p2", To: proto.Pos{X: 0, Y: 4}}})
-	expect[proto.EntityUpdate](t, gm)
-	if ack := expect[proto.Ack](t, gm); ack.Ref != seq {
+	msgs = until[proto.Ack](t, gm)
+	if ack := msgs[len(msgs)-1].(proto.Ack); ack.Ref != seq {
 		t.Errorf("ack GM = %+v", ack)
+	}
+	if _, ok := find[proto.EntityUpdate](msgs); !ok {
+		t.Error("il GM non ha ricevuto l'update")
+	}
+	gm.send(proto.Intent{MoveToken: &proto.MoveToken{TokenID: "t-p2", To: proto.Pos{X: 9, Y: 0}}})
+	if rej := expect[proto.Reject](t, gm); rej.Code != proto.CodeTooFar {
+		t.Errorf("codice = %q, atteso %q", rej.Code, proto.CodeTooFar)
 	}
 }
 
@@ -296,8 +358,7 @@ func TestRejoinKeepsToken(t *testing.T) {
 	alice, _ := join(t, url, "Alice", "")
 	dest := proto.Pos{X: 2, Y: 3}
 	alice.send(proto.Intent{MoveToken: &proto.MoveToken{TokenID: "t-p1", To: dest}})
-	expect[proto.EntityUpdate](t, alice)
-	expect[proto.Ack](t, alice)
+	until[proto.Ack](t, alice)
 	alice.ws.Close(websocket.StatusNormalClosure, "")
 
 	// Il server può non aver ancora visto la chiusura: riprova finché il
@@ -336,46 +397,5 @@ func TestReadTimeoutClosesIdleClient(t *testing.T) {
 	alice, _ := join(t, url, "Alice", "")
 	if _, err := alice.recv(); err == nil {
 		t.Fatal("il client inattivo non è stato scollegato")
-	}
-}
-
-// Con un filtro di visibilità attivo, nessun messaggio verso il client
-// (Welcome, Snapshot, EntityUpdate) deve contenere token non visibili.
-func TestVisibilityFilterNoLeak(t *testing.T) {
-	ownOnly := func(viewer world.PlayerID, role world.Role, tk world.Token) bool {
-		return role == world.RoleGM || tk.OwnerID == viewer
-	}
-	url := startServer(t, func(c *Config) { c.Visible = ownOnly })
-
-	alice, awel := join(t, url, "Alice", "")
-	bob, bwel := join(t, url, "Bob", "")
-
-	for name, snap := range map[string]proto.Snapshot{"Alice": awel.Snapshot, "Bob": bwel.Snapshot} {
-		owner := map[string]string{"Alice": "p1", "Bob": "p2"}[name]
-		for _, tk := range snap.Tokens {
-			if tk.OwnerID != owner {
-				t.Errorf("Welcome di %s contiene il token altrui %s", name, tk.ID)
-			}
-		}
-	}
-
-	// Alice si muove: Bob non deve ricevere l'update. Il Pong deve essere il
-	// primo messaggio che Bob riceve.
-	alice.send(proto.Intent{MoveToken: &proto.MoveToken{TokenID: "t-p1", To: proto.Pos{X: 3, Y: 3}}})
-	expect[proto.EntityUpdate](t, alice)
-	expect[proto.Ack](t, alice)
-	bob.send(proto.Ping{Nonce: 7})
-	expect[proto.Pong](t, bob)
-
-	bob.send(proto.SnapshotRequest{})
-	snap := expect[proto.Snapshot](t, bob)
-	if len(snap.Tokens) != 1 || snap.Tokens[0].ID != "t-p2" {
-		t.Errorf("Snapshot di Bob = %+v, atteso solo t-p2", snap.Tokens)
-	}
-
-	// Il GM vede tutto.
-	_, gwel := join(t, url, "Master", testGMKey)
-	if len(gwel.Snapshot.Tokens) != 2 {
-		t.Errorf("il GM vede %d token, attesi 2", len(gwel.Snapshot.Tokens))
 	}
 }

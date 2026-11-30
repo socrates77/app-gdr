@@ -192,9 +192,22 @@ func eventually(t *testing.T, what string, cond func() bool) {
 	}
 }
 
+// sameState: stessa mappa e stessi token nelle stesse caselle. Versioni e
+// visione dei token altrui non si confrontano: dalla Fase 2 ognuno ha la
+// versione della propria vista e conosce solo la visione dei propri token.
 func sameState(a, b *client.State) bool {
-	return a.Version == b.Version && a.Width == b.Width && a.Height == b.Height &&
-		reflect.DeepEqual(a.Tokens(), b.Tokens())
+	type seen struct {
+		id, owner string
+		pos       proto.Pos
+	}
+	view := func(s *client.State) []seen {
+		var out []seen
+		for _, t := range s.Tokens() {
+			out = append(out, seen{t.ID, t.OwnerID, t.Pos})
+		}
+		return out
+	}
+	return a.Width == b.Width && a.Height == b.Height && reflect.DeepEqual(view(a), view(b))
 }
 
 func pos(st *client.State, id string) proto.Pos {
@@ -231,8 +244,12 @@ func TestTwoClientsShareAuthoritativeState(t *testing.T) {
 	if e := alice.move(t, "t-p1", proto.Pos{X: 8, Y: 0}); e.Code != proto.CodeBlocked {
 		t.Errorf("su un muro: %+v", e)
 	}
-	if e := alice.move(t, "t-p1", proto.Pos{X: 19, Y: 0}); e.Code != proto.CodeTooFar {
+	// (0,14) è in vista ma a 8 passi; oltre il muro Alice non ha esplorato.
+	if e := alice.move(t, "t-p1", proto.Pos{X: 0, Y: 14}); e.Code != proto.CodeTooFar {
 		t.Errorf("oltre la velocità: %+v", e)
+	}
+	if e := alice.move(t, "t-p1", proto.Pos{X: 19, Y: 0}); e.Code != proto.CodeUnreachable {
+		t.Errorf("casella non esplorata: %+v", e)
 	}
 
 	// Entrambi finiscono con lo stesso stato, quello atteso.
