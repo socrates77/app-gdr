@@ -23,6 +23,22 @@ const (
 	TypeSnapshotRequest MsgType = "snapshot_request" // C → H
 	TypePing            MsgType = "ping"             // H ↔ C
 	TypePong            MsgType = "pong"             // H ↔ C
+	TypeVisionDelta     MsgType = "vision_delta"     // H → C
+	TypeRevealChunks    MsgType = "reveal_chunks"    // H → C
+	TypeEntityEnter     MsgType = "entity_enter"     // H → C
+	TypeEntityLeave     MsgType = "entity_leave"     // H → C
+)
+
+// ChunkSize è il lato dei chunk con cui l'host impacchetta il terreno
+// scoperto (RevealChunks).
+const ChunkSize = 16
+
+// Stati di un bordo (EdgeState.State).
+const (
+	EdgeWall       = "wall"
+	EdgeDoorClosed = "door_closed"
+	EdgeDoorOpen   = "door_open"
+	EdgeDoorLocked = "door_locked"
 )
 
 // Ruoli trasmessi nel Welcome.
@@ -43,6 +59,12 @@ const (
 	CodeUnreachable = "unreachable"
 	CodeTooFar      = "too_far"
 	CodeNameInUse   = "name_in_use"
+	CodeGMOnly      = "gm_only"
+	CodeNoDoor      = "no_door"
+	CodeLocked      = "locked"
+	CodeNotAdjacent = "not_adjacent"
+	CodeSameState   = "same_state"
+	CodeUnknownUser = "unknown_player"
 	CodeVersion     = "protocol_version"
 	CodeInternal    = "internal"
 )
@@ -72,12 +94,30 @@ type Pos struct {
 	Y int `json:"y"`
 }
 
-// Token è lo stato di un token come lo vede il destinatario.
+// Token è lo stato di un token come lo vede il destinatario. Hidden arriva
+// vero solo al GM e al proprietario: agli altri un token nascosto non arriva.
 type Token struct {
 	ID      string `json:"id"`
 	OwnerID string `json:"owner_id"`
 	Pos     Pos    `json:"pos"`
 	Speed   int    `json:"speed"`
+	Vision  int    `json:"vision"`
+	Hidden  bool   `json:"hidden,omitempty"`
+}
+
+// EdgeRef identifica un bordo: se Vertical è il lato ovest della casella
+// (X,Y), altrimenti il lato nord.
+type EdgeRef struct {
+	X        int  `json:"x"`
+	Y        int  `json:"y"`
+	Vertical bool `json:"vertical,omitempty"`
+}
+
+// EdgeState è un bordo non vuoto con il suo stato (Edge*), come l'ha visto il
+// destinatario l'ultima volta.
+type EdgeState struct {
+	EdgeRef
+	State string `json:"state"`
 }
 
 // Hello apre la sessione. In Fase 1 contiene solo il nome; GMKey è la
@@ -97,8 +137,62 @@ type Welcome struct {
 }
 
 // Intent è un'azione proposta dal client. Deve avere esattamente un'azione.
+// Quelle marcate (GM) sono riservate al master.
 type Intent struct {
-	MoveToken *MoveToken `json:"move_token,omitempty"`
+	MoveToken   *MoveToken   `json:"move_token,omitempty"`
+	OpenDoor    *DoorAction  `json:"open_door,omitempty"`
+	CloseDoor   *DoorAction  `json:"close_door,omitempty"`   // per il GM toglie anche la chiave
+	LockDoor    *DoorAction  `json:"lock_door,omitempty"`    // (GM)
+	RevealCells *RevealCells `json:"reveal_cells,omitempty"` // (GM)
+	CreateToken *CreateToken `json:"create_token,omitempty"` // (GM) un PNG
+	SetHidden   *SetHidden   `json:"set_hidden,omitempty"`   // (GM)
+	ViewAs      *ViewAs      `json:"view_as,omitempty"`      // (GM)
+}
+
+// actions conta le azioni presenti nell'intent.
+func (in Intent) actions() int {
+	n := 0
+	for _, set := range []bool{
+		in.MoveToken != nil, in.OpenDoor != nil, in.CloseDoor != nil, in.LockDoor != nil,
+		in.RevealCells != nil, in.CreateToken != nil, in.SetHidden != nil, in.ViewAs != nil,
+	} {
+		if set {
+			n++
+		}
+	}
+	return n
+}
+
+// DoorAction indica la porta su cui agire.
+type DoorAction struct {
+	Edge EdgeRef `json:"edge"`
+}
+
+// RevealCells rivela a tutti i giocatori le caselle date, o le richiude se
+// Hide è vero (pennello del master).
+type RevealCells struct {
+	Cells Area `json:"cells"`
+	Hide  bool `json:"hide,omitempty"`
+}
+
+// CreateToken crea un PNG del master.
+type CreateToken struct {
+	Pos    Pos  `json:"pos"`
+	Speed  int  `json:"speed"`
+	Vision int  `json:"vision"`
+	Hidden bool `json:"hidden,omitempty"`
+}
+
+// SetHidden nasconde o mostra un token ai giocatori.
+type SetHidden struct {
+	TokenID string `json:"token_id"`
+	Hidden  bool   `json:"hidden"`
+}
+
+// ViewAs fa vedere al master la mappa come la vede un giocatore; PlayerID
+// vuoto torna alla vista completa.
+type ViewAs struct {
+	PlayerID string `json:"player_id"`
 }
 
 // MoveToken chiede di spostare un token in una casella.
@@ -119,20 +213,73 @@ type Reject struct {
 	Reason string `json:"reason"`
 }
 
-// EntityUpdate comunica lo stato nuovo di un token e la versione del mondo
-// dopo la modifica.
+// Version nei messaggi H → C è la versione della vista del destinatario:
+// cresce di uno a ogni messaggio che la cambia (EntityEnter/Update/Leave,
+// VisionDelta, RevealChunks, Snapshot la reimposta). Un salto fa chiedere
+// uno SnapshotRequest.
+
+// EntityUpdate comunica lo stato nuovo di un token visibile.
 type EntityUpdate struct {
 	Version uint64 `json:"version"`
 	Token   Token  `json:"token"`
 }
 
-// Snapshot è la vista completa (già filtrata) dello stato condiviso.
-type Snapshot struct {
+// EntityEnter: un token entra nel campo visivo (o viene creato in vista).
+type EntityEnter struct {
+	Version uint64 `json:"version"`
+	Token   Token  `json:"token"`
+}
+
+// EntityLeave: un token esce dal campo visivo (o viene nascosto).
+type EntityLeave struct {
+	Version uint64 `json:"version"`
+	TokenID string `json:"token_id"`
+}
+
+// VisionDelta: caselle diventate visibili, non più visibili (restano
+// esplorate) e dimenticate (richiuse dal master). Il terreno delle caselle
+// scoperte per la prima volta arriva con RevealChunks.
+type VisionDelta struct {
+	Version   uint64 `json:"version"`
+	Seen      Area   `json:"seen,omitempty"`
+	Unseen    Area   `json:"unseen,omitempty"`
+	Forgotten Area   `json:"forgotten,omitempty"`
+}
+
+// RevealChunks porta il terreno appena scoperto, o i bordi visibili che sono
+// cambiati (una porta aperta o chiusa), raggruppato per chunk.
+type RevealChunks struct {
 	Version uint64  `json:"version"`
-	Width   int     `json:"width"`
-	Height  int     `json:"height"`
-	Blocked []Pos   `json:"blocked"`
-	Tokens  []Token `json:"tokens"`
+	Chunks  []Chunk `json:"chunks"`
+}
+
+// Chunk è la parte di un chunk ChunkSize×ChunkSize (indici X,Y) che il
+// destinatario scopre o aggiorna: le caselle (Cells), quelle tra loro
+// bloccate (Blocked) e i bordi non vuoti delle caselle (Edges). Un bordo
+// elencato in Cleared è diventato vuoto.
+type Chunk struct {
+	X       int         `json:"x"`
+	Y       int         `json:"y"`
+	Cells   Area        `json:"cells,omitempty"`
+	Blocked Area        `json:"blocked,omitempty"`
+	Edges   []EdgeState `json:"edges,omitempty"`
+	Cleared []EdgeRef   `json:"cleared,omitempty"`
+}
+
+// Snapshot è la vista completa (già filtrata) del destinatario: per un
+// giocatore solo le caselle esplorate, con i bordi nell'ultimo stato visto e
+// i token visibili; per il GM tutto. Explored comprende Visible.
+type Snapshot struct {
+	Version  uint64      `json:"version"`
+	Width    int         `json:"width"`
+	Height   int         `json:"height"`
+	Visible  Area        `json:"visible,omitempty"`
+	Explored Area        `json:"explored,omitempty"`
+	Blocked  Area        `json:"blocked,omitempty"`
+	Edges    []EdgeState `json:"edges,omitempty"`
+	Tokens   []Token     `json:"tokens"`
+	Revealed Area        `json:"revealed,omitempty"` // solo GM: caselle rivelate a mano
+	ViewAs   string      `json:"view_as,omitempty"`  // solo GM: giocatore di cui mostra la vista
 }
 
 // SnapshotRequest chiede all'host uno Snapshot aggiornato.
@@ -158,6 +305,39 @@ func (Snapshot) Type() MsgType        { return TypeSnapshot }
 func (SnapshotRequest) Type() MsgType { return TypeSnapshotRequest }
 func (Ping) Type() MsgType            { return TypePing }
 func (Pong) Type() MsgType            { return TypePong }
+func (VisionDelta) Type() MsgType     { return TypeVisionDelta }
+func (RevealChunks) Type() MsgType    { return TypeRevealChunks }
+func (EntityEnter) Type() MsgType     { return TypeEntityEnter }
+func (EntityLeave) Type() MsgType     { return TypeEntityLeave }
+
+// validate controlla i vincoli che il JSON da solo non esprime.
+func (in Intent) validate() error {
+	if in.actions() != 1 {
+		return fmt.Errorf("intent con %d azioni invece di una: %w", in.actions(), ErrInvalid)
+	}
+	if in.RevealCells != nil {
+		return checkAreas(in.RevealCells.Cells)
+	}
+	return nil
+}
+
+func (s Snapshot) validate() error {
+	return checkAreas(s.Visible, s.Explored, s.Blocked, s.Revealed)
+}
+
+func (w Welcome) validate() error { return w.Snapshot.validate() }
+
+func (d VisionDelta) validate() error { return checkAreas(d.Seen, d.Unseen, d.Forgotten) }
+
+func (r RevealChunks) validate() error {
+	var areas []Area
+	for _, c := range r.Chunks {
+		areas = append(areas, c.Cells, c.Blocked)
+	}
+	return checkAreas(areas...)
+}
+
+type validator interface{ validate() error }
 
 // Encode mette msg in una busta con la sequenza data e la serializza.
 func Encode(seq uint64, msg Message) ([]byte, error) {
@@ -190,12 +370,7 @@ func Decode(data []byte) (uint64, Message, error) {
 	case TypeWelcome:
 		msg, err = decodeAs[Welcome](env.Payload)
 	case TypeIntent:
-		var in Intent
-		in, err = decodeAs[Intent](env.Payload)
-		if err == nil && in.MoveToken == nil {
-			err = fmt.Errorf("intent senza azione: %w", ErrInvalid)
-		}
-		msg = in
+		msg, err = decodeAs[Intent](env.Payload)
 	case TypeAck:
 		msg, err = decodeAs[Ack](env.Payload)
 	case TypeReject:
@@ -210,8 +385,19 @@ func Decode(data []byte) (uint64, Message, error) {
 		msg, err = decodeAs[Ping](env.Payload)
 	case TypePong:
 		msg, err = decodeAs[Pong](env.Payload)
+	case TypeVisionDelta:
+		msg, err = decodeAs[VisionDelta](env.Payload)
+	case TypeRevealChunks:
+		msg, err = decodeAs[RevealChunks](env.Payload)
+	case TypeEntityEnter:
+		msg, err = decodeAs[EntityEnter](env.Payload)
+	case TypeEntityLeave:
+		msg, err = decodeAs[EntityLeave](env.Payload)
 	default:
 		return 0, nil, fmt.Errorf("decode %q: %w", env.Type, ErrUnknownType)
+	}
+	if v, ok := msg.(validator); ok && err == nil {
+		err = v.validate()
 	}
 	if err != nil {
 		return 0, nil, fmt.Errorf("decode %s: %w", env.Type, err)
