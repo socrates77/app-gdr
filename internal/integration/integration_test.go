@@ -81,7 +81,16 @@ func startHost(t *testing.T) host {
 			t.Fatal(err)
 		}
 	}
-	srv, err := server.New(server.Config{World: w, Spawn: world.Pos{X: 2, Y: 2}})
+	return startHostWith(t, w, world.Pos{X: 2, Y: 2})
+}
+
+const gmKey = "chiave-di-prova"
+
+// startHostWith avvia il server sul mondo dato; la UI del master entra con
+// gmKey.
+func startHostWith(t *testing.T, w *world.World, spawn world.Pos) host {
+	t.Helper()
+	srv, err := server.New(server.Config{World: w, Spawn: spawn, GMKey: gmKey})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,8 +129,13 @@ type player struct {
 
 func (h host) connect(t *testing.T, name string) player {
 	t.Helper()
+	return h.connectKey(t, name, "")
+}
+
+func (h host) connectKey(t *testing.T, name, key string) player {
+	t.Helper()
 	c, err := client.New(client.Config{
-		URL: h.url, Name: name, HTTPClient: h.http,
+		URL: h.url, Name: name, GMKey: key, HTTPClient: h.http,
 		BackoffMin: 10 * time.Millisecond, BackoffMax: 50 * time.Millisecond,
 	})
 	if err != nil {
@@ -166,7 +180,13 @@ func (p player) waitEvent(t *testing.T, kind client.EventKind) client.Event {
 // move propone un movimento e aspetta l'esito.
 func (p player) move(t *testing.T, tokenID string, to proto.Pos) client.Event {
 	t.Helper()
-	p.Move(tokenID, to)
+	return p.do(t, func() { p.Move(tokenID, to) })
+}
+
+// do esegue un'azione del client e aspetta l'esito.
+func (p player) do(t *testing.T, action func()) client.Event {
+	t.Helper()
+	action()
 	timeout := time.After(3 * time.Second)
 	for {
 		select {
@@ -175,7 +195,7 @@ func (p player) move(t *testing.T, tokenID string, to proto.Pos) client.Event {
 				return e
 			}
 		case <-timeout:
-			t.Fatalf("nessun esito per il movimento di %s", tokenID)
+			t.Fatal("nessun esito per l'azione")
 			return client.Event{}
 		}
 	}
