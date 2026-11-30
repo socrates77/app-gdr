@@ -112,7 +112,7 @@ WebSocket su TLS verso l'host, con certificato autofirmato e impronta verificata
 | --- | --- | --- |
 | C → H | `Hello` | ticket o token di sessione, versione protocollo (Fase 1: nome e, solo per la UI del master, chiave GM) |
 | H → C | `Welcome` | ID giocatore, ruolo, personaggi controllati, snapshot iniziale filtrato |
-| C → H | `Intent` | azione proposta: `MoveToken`, `OpenDoor`, `Ping`, `RollDice` |
+| C → H | `Intent` | azione proposta: `MoveToken`, `OpenDoor`/`CloseDoor`, `RollDice`; per il master `LockDoor`, `RevealCells`, `CreateToken`, `SetHidden`, `ViewAs` |
 | H → C | `Ack` / `Reject` | esito dell'intent, con motivo |
 | H → C | `VisionDelta` | celle diventate visibili / non più visibili / esplorate |
 | H → C | `RevealChunks` | porzioni di sfondo e muri appena scoperti |
@@ -128,7 +128,16 @@ Lo stato condiviso ha un numero di versione: se un client perde messaggi, chiede
 
 - **Ruolo GM.** All'avvio l'host genera una chiave casuale (mai nei log) e la passa alla propria UI, che la presenta nell'`Hello` passando comunque dal WebSocket. Solo chi la presenta è GM; una chiave sbagliata è un rifiuto, non un ingresso come giocatore.
 - **Identità.** Il nome: rientrando con lo stesso nome si ritrovano giocatore e token; due connessioni attive con lo stesso nome non sono ammesse. Dalla Fase 3 lo sostituiscono ticket e token di sessione.
-- **Unica uscita.** Tutti i messaggi verso un client passano da `server.send`, che chiama `viewFor`: in Fase 1 il filtro (`server.Visibility`) lascia vedere tutto, dalla Fase 2 chiamerà `internal/fog`. Un tipo di messaggio non gestito esplicitamente in `viewFor` viene scartato.
+- **Unica uscita.** Tutti i messaggi verso un client passano da `server.send`, che chiama `viewFor`. Un tipo di messaggio non gestito esplicitamente in `viewFor` viene scartato.
+
+**Fase 2 (implementata).** Arrivano `VisionDelta`, `RevealChunks`, `EntityEnter`/`Leave` e gli intent su porte e strumenti del master.
+
+- **Vista per connessione.** Il server tiene, per ogni connessione, ciò che il suo client sa (caselle visibili ed esplorate, bordi, token). Dopo ogni modifica `sync` ricalcola la nebbia e manda solo la differenza tra ciò che il client sa e ciò che dovrebbe sapere. Il GM riceve la vista completa, oppure, in "vedi come", esattamente il flusso del giocatore scelto.
+- **Versioni per vista.** Ogni messaggio di stato porta la versione della vista del destinatario, che cresce di uno a messaggio; lo `Snapshot` la reimposta. La versione globale del mondo non esce più: con la nebbia avrebbe fatto vedere salti a chi non riceve tutto.
+- **Doppio filtro.** I messaggi sono costruiti dalla vista del destinatario; `viewFor` li ricontrolla comunque contro `internal/fog` (`checkLeak`) e scarta, registrandolo nel log, qualunque messaggio porterebbe a un giocatore caselle, bordi o token che non vede o non ricorda.
+- **Aree a tratti.** Gli insiemi di caselle viaggiano come tratti orizzontali `[x, y, n]`, con limiti in decodifica (4096 caselle per tratto, 2²⁰ per messaggio).
+- **Chunk.** I chunk da 16×16 sono per ora solo l'unità con cui `RevealChunks` raggruppa il terreno appena scoperto (caselle, caselle bloccate, bordi); le immagini di sfondo per chunk sono rimandate alla Fase 4. `RevealChunks` porta anche i bordi visibili che cambiano (una porta aperta o chiusa) e, in `Cleared`, quelli spariti o dimenticati.
+- **Risposte che non rivelano.** Un giocatore muove solo verso caselle che ha esplorato e agisce solo su porte che conosce; muovere un token altrui o inesistente dà lo stesso rifiuto; una destinazione occupata da un token che non vede dà un generico "movimento non possibile". Il percorso è però calcolato sulla mappa vera (vedi `docs/PROGRESS.md`).
 
 ## Modello mappa e nebbia di guerra
 
@@ -141,16 +150,20 @@ La nebbia si calcola solo sull'host e filtra ciò che viene spedito: il client n
 - Muri e porte come segmenti sui bordi delle celle (porta: aperta/chiusa/chiusa a chiave).
 - Luci con raggio; zone buie dove serve scurovisione.
 - Token con proprietario, velocità, visione (raggio, scurovisione), flag nascosto.
-- Movimento (Fase 1): 8 direzioni, ogni passo costa 1, le diagonali non tagliano lo spigolo di una cella bloccata; gli altri token non bloccano il passaggio, solo la destinazione. Il GM muove tutti i token ma rispetta la velocità.
-- Oggetti solo-master: note, trappole, PNG invisibili.
+- Movimento: 8 direzioni, ogni passo costa 1; muri e porte non aperte sui bordi non si attraversano; un passo in diagonale è lecito solo se sono liberi entrambi i percorsi a L (caselle e bordi), così non si tagliano spigoli né di caselle bloccate né di muri. Gli altri token non bloccano il passaggio, solo la destinazione. Il GM muove tutti i token ma rispetta la velocità.
+- Porte: un giocatore apre o chiude una porta non chiusa a chiave solo con un proprio token in una delle due caselle accanto; solo il GM chiude a chiave o toglie la chiave.
+- Mappe in formato testuale a risoluzione doppia (`world.ParseMap`): caselle nelle posizioni dispari, bordi tra di loro.
+- Oggetti solo-master: PNG nascosti (Fase 2); note e trappole rimandate alla Fase 4.
 
 **Calcolo della visibilità**
 
-- Per ogni giocatore: unione del campo visivo dei suoi token (shadowcasting ricorsivo sulla griglia, bloccato dai muri e dalle porte chiuse), intersecato con le zone illuminate.
+- Per ogni giocatore: unione del campo visivo dei suoi token (shadowcasting, bloccato dai muri, dalle porte non aperte e dalle caselle bloccate), intersecato con le zone illuminate. In Fase 2 è tutto illuminato: luci e scurovisione arrivano in Fase 4.
+- Shadowcasting simmetrico (se A vede B, B vede A) su una griglia fine con 4 punti per lato di casella: i muri sottili sono spessi un quarto di casella e il vano di una porta aperta è largo tre quarti. Una griglia doppia (2 punti) faceva delle porte delle feritoie da cui si vedeva solo la fila dritta. Raggio di visione circolare con soglia `dx²+dy² ≤ r²+r`; raggio predefinito 12.
+- Una casella bloccata è vista se lo è un suo lato privo di muri: la faccia di un muro dice che lì c'è un muro, non cosa c'è dietro.
 - Opzione "visione di gruppo": i giocatori condividono la vista.
-- Rivelazione manuale del master: pennello che apre o richiude aree, utile per mappe senza muri.
-- Ricalcolo solo quando cambia qualcosa che conta: movimento di un token, porta, luce, rivelazione manuale.
-- Ogni giocatore ha due bitset: `Visible` (ora) ed `Explored` (memoria). La differenza con lo stato precedente diventa un `VisionDelta`.
+- Rivelazione manuale del master: pennello che apre o richiude aree, utile per mappe senza muri. Le caselle rivelate sono visibili a tutti i giocatori; richiudendole spariscono anche dalla memoria (chi le vede con un token continua a vederle).
+- Ricalcolo quando cambia qualcosa che conta: movimento di un token, porta, rivelazione manuale, token creato o nascosto, ingresso di un giocatore.
+- Ogni giocatore ha due bitset, `Visible` (ora) ed `Explored` (memoria), e la memoria dei bordi nell'ultimo stato visto; tutto sta in `internal/fog`, per giocatore, così sopravvive ai rientri.
 
 **Cosa riceve ciascuno**
 
@@ -161,9 +174,11 @@ La nebbia si calcola solo sull'host e filtra ciò che viene spedito: il client n
 | Token | tutti | sì, tranne i nascosti | no (opzionale: "ultimo visto") | no |
 | Note e trappole | tutte | no | no | no |
 
+I propri token il giocatore li vede sempre. Visione e flag "nascosto" di un token li ricevono solo il master e il proprietario.
+
 **Vista locale del client**
 
-Il client tiene una copia locale con solo ciò che ha ricevuto e la disegna in tre toni (visibile, esplorato, nero). Zoom, pan, righello, griglia e note personali vivono solo sul client e si salvano in locale. Il master ha in più "vedi come giocatore X", che applica lo stesso filtro alla sua vista.
+Il client tiene una copia locale con solo ciò che ha ricevuto e la disegna in tre toni (visibile, esplorato, nero). Zoom, pan, righello, griglia e note personali vivono solo sul client e si salvano in locale. Il master ha in più "vedi come giocatore X", che applica lo stesso filtro alla sua vista. Le caselle mai viste non risultano bloccate: il client non sa cosa c'è.
 
 ## Struttura del progetto Go e librerie
 
@@ -218,9 +233,9 @@ Schema URI: l'installer registra `gdr://` (registro di Windows, `.desktop` su Li
 **Roadmap**
 
 1. **Fase 1 – rete in LAN:** host e client, mappa a griglia, token, movimento autoritativo, connessione manuale con indirizzo.
-2. **Fase 2 – nebbia:** muri e porte, shadowcasting, Visible/Explored, chunk, rivelazione manuale, "vedi come giocatore".
+2. **Fase 2 – nebbia (completata):** muri e porte, shadowcasting, Visible/Explored, chunk, rivelazione manuale, "vedi come giocatore", PNG nascosti.
 3. **Fase 3 – Discord:** bot incorporato, bottone Unisciti, ticket, schema `gdr://`, canale vocale, UPnP.
-4. **Fase 4 – rifinitura:** luci e scurovisione, tiri inoltrati su Discord, salvataggi di campagna, relay o bot centrale, valutazione Social SDK.
+4. **Fase 4 – rifinitura:** luci e scurovisione, immagini di sfondo per chunk, note e trappole del master, tiri inoltrati su Discord, salvataggi di campagna, relay o bot centrale, valutazione Social SDK.
 
 **Fonti**
 
