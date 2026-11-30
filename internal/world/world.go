@@ -42,7 +42,9 @@ type Token struct {
 	ID      TokenID
 	OwnerID PlayerID
 	Pos     Pos
-	Speed   int // caselle percorribili in un movimento
+	Speed   int  // caselle percorribili in un movimento
+	Vision  int  // raggio di visione in caselle
+	Hidden  bool // invisibile ai giocatori (solo il GM lo vede)
 }
 
 // Errori restituiti dalle operazioni sul mondo. Il server li traduce nel
@@ -60,6 +62,13 @@ var (
 	ErrTooFar        = errors.New("casella oltre la velocità del token")
 	ErrInvalidSize   = errors.New("dimensioni della mappa non valide")
 	ErrInvalidSpeed  = errors.New("velocità non valida")
+	ErrInvalidVision = errors.New("raggio di visione non valido")
+	ErrGMOnly        = errors.New("azione riservata al GM")
+	ErrNoDoor        = errors.New("lì non c'è una porta")
+	ErrLocked        = errors.New("la porta è chiusa a chiave")
+	ErrNotAdjacent   = errors.New("nessun tuo token accanto alla porta")
+	ErrSameState     = errors.New("niente da cambiare")
+	ErrInvalidEdge   = errors.New("bordo non valido")
 )
 
 // World è lo stato completo della partita. Non è sicuro per l'uso
@@ -67,9 +76,12 @@ var (
 type World struct {
 	w, h    int
 	blocked []bool
+	hEdges  []Edge // bordi orizzontali: lato nord della cella (x,y), y in [0,h]
+	vEdges  []Edge // bordi verticali: lato ovest della cella (x,y), x in [0,w]
 	tokens  map[TokenID]*Token
 	players map[PlayerID]Role
 	version uint64
+	npcSeq  int
 }
 
 // New crea una mappa vuota di w×h caselle.
@@ -81,6 +93,8 @@ func New(w, h int) (*World, error) {
 		w:       w,
 		h:       h,
 		blocked: make([]bool, w*h),
+		hEdges:  make([]Edge, w*(h+1)),
+		vEdges:  make([]Edge, (w+1)*h),
 		tokens:  make(map[TokenID]*Token),
 		players: make(map[PlayerID]Role),
 	}, nil
@@ -138,6 +152,9 @@ func (wd *World) AddToken(t Token) error {
 	if t.Speed < 0 {
 		return fmt.Errorf("add token %q: %w", t.ID, ErrInvalidSpeed)
 	}
+	if t.Vision < 0 {
+		return fmt.Errorf("add token %q: %w", t.ID, ErrInvalidVision)
+	}
 	if err := wd.checkFree(t.Pos, ""); err != nil {
 		return fmt.Errorf("add token %q: %w", t.ID, err)
 	}
@@ -181,9 +198,9 @@ func (wd *World) TokensOf(owner PlayerID) []Token {
 // del giocatore (o il giocatore è GM), la destinazione libera e raggiungibile
 // entro la velocità del token. Restituisce il token aggiornato.
 //
-// Regole di percorso: 8 direzioni, ogni passo costa 1, le diagonali non
-// possono tagliare lo spigolo di una casella bloccata. Gli altri token non
-// bloccano il passaggio, solo la destinazione.
+// Regole di percorso (vedi canStep): 8 direzioni, ogni passo costa 1; muri e
+// porte chiuse sui bordi non si attraversano; le diagonali non tagliano gli
+// spigoli. Gli altri token non bloccano il passaggio, solo la destinazione.
 func (wd *World) ApplyMove(playerID PlayerID, tokenID TokenID, dest Pos) (Token, error) {
 	role, ok := wd.players[playerID]
 	if !ok {
@@ -286,12 +303,8 @@ func (wd *World) bfs(start Pos, visit func(p Pos, dist int) bool) {
 		}
 		for _, dv := range dirs {
 			n := Pos{cur.X + dv.X, cur.Y + dv.Y}
-			if wd.Blocked(n) || dist[idx(n)] >= 0 {
+			if !wd.canStep(cur, n) || dist[idx(n)] >= 0 {
 				continue
-			}
-			if dv.X != 0 && dv.Y != 0 &&
-				(wd.Blocked(Pos{cur.X + dv.X, cur.Y}) || wd.Blocked(Pos{cur.X, cur.Y + dv.Y})) {
-				continue // niente tagli sugli spigoli
 			}
 			dist[idx(n)] = d + 1
 			queue = append(queue, n)
