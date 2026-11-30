@@ -6,16 +6,17 @@ avviano in modalità **client** e si collegano direttamente all'host.
 Discord (dalla Fase 3) servirà solo per l'ingresso nella sessione e per la
 voce: lo stato di gioco viaggia sempre sul collegamento diretto host↔client.
 
-> **Stato:** Fase 1 – rete in LAN completata. Prova a mano, punti aperti e
-> avanzamento in [`docs/PROGRESS.md`](docs/PROGRESS.md); prossima: Fase 2 –
-> nebbia (vedi [Roadmap](#roadmap)).
+> **Stato:** Fase 2 – nebbia completata. Prova a mano, punti aperti e
+> avanzamento in [`docs/PROGRESS.md`](docs/PROGRESS.md); prossima: Fase 3 –
+> Discord (vedi [Roadmap](#roadmap)).
 
 ## Principi
 
 - **Server autoritativo.** Il client propone azioni (`Intent`); solo l'host
   le valida e cambia lo stato.
 - **Nessun dato nascosto esce dall'host.** Tutto ciò che va a un giocatore
-  passa da un unico filtro di visibilità; dalla Fase 2 è la nebbia di guerra.
+  passa da un unico filtro di visibilità, la nebbia di guerra calcolata
+  sull'host: il client non riceve mai la mappa completa.
 - **Un solo binario** (`gdr`) con le modalità `--host` e `--join`. La UI del
   master si collega al server locale via rete come un client con ruolo GM.
 - **Vista locale libera.** Zoom e pan vivono solo sul client e non toccano lo
@@ -52,8 +53,10 @@ go build -o gdr ./cmd/gdr
 | `--no-ui` | con `--host`: solo server, senza finestra del master |
 | `--log livello` | `debug`, `info` (predefinito), `warn`, `error` |
 
-Mappa di prova: 20×15 con alcuni muri; ogni giocatore che entra per la prima
-volta riceve un token vicino al punto di partenza (velocità 6 caselle).
+Mappa di prova: 20×15 con cinque stanze e porte (chiuse, una aperta, una
+chiusa a chiave); ogni giocatore che entra per la prima volta riceve un token
+nella sala di partenza (velocità 6 caselle, visione 12). Ogni giocatore vede
+solo ciò che vedono i suoi token e ricorda, scurite, le zone già esplorate.
 Se l'host è su un'altra macchina, va aperta la porta TCP nel firewall.
 
 Comandi della mappa:
@@ -62,10 +65,23 @@ Comandi della mappa:
 | --- | --- |
 | selezionare un proprio token | clic sinistro sul token (il GM può selezionare tutti) |
 | proporre un movimento | clic sinistro sulla casella di destinazione |
+| aprire o chiudere una porta | clic sinistro sulla porta (serve un proprio token accanto) |
 | annullare la selezione | Esc, oppure clic di nuovo sul token |
 | zoom | rotella |
 | pan | tasto destro trascinato |
 | ricentrare la mappa | C |
+
+Comandi in più del master:
+
+| Azione | Comando |
+| --- | --- |
+| chiudere a chiave / togliere la chiave | Maiusc + clic sulla porta |
+| rivelare caselle ai giocatori | R, poi trascinare |
+| richiuderle (spariscono anche dalla memoria) | X, poi trascinare |
+| nuovo PNG nascosto | N, poi clic sulla casella |
+| nascondere / mostrare il token selezionato | H |
+| vedere la mappa come un giocatore | V (a giro: p1, p2, …, tutto) |
+| tornare alla selezione | S o Esc |
 
 ## Sviluppo
 
@@ -87,19 +103,20 @@ italiano, identificatori in inglese.
 
 ```text
 cmd/gdr/            main: flag --host / --join
-internal/world/     mappa a griglia, token, regole di movimento (BFS)
+internal/world/     mappa a griglia, muri e porte sui bordi, token, regole di movimento
+internal/fog/       nebbia: shadowcasting, Visible/Explored, memoria dei bordi
 internal/proto/     busta JSON e messaggi host↔client
-internal/server/    WebSocket, loop che possiede il World, hub, filtro di visibilità
+internal/server/    WebSocket, loop che possiede il World, vista per connessione, filtro
 internal/client/    connessione, stato locale immutabile, riconnessione con backoff
-internal/ui/        finestra Ebitengine: griglia, token, selezione, zoom e pan
+internal/ui/        finestra Ebitengine: nebbia, muri, porte, token, strumenti del master
 internal/integration/ test di integrazione host+client su rete in memoria
 docs/               architettura e avanzamento
 ```
 
-Package previsti nelle fasi successive: `fog` (nebbia), `bridge` (Discord),
-`store` (salvataggi), `netutil` (UPnP, certificati).
+Package previsti nelle fasi successive: `bridge` (Discord), `store`
+(salvataggi), `netutil` (UPnP, certificati).
 
-## Protocollo (Fase 1)
+## Protocollo
 
 WebSocket in chiaro, messaggi JSON in una busta `{"type", "seq", "payload"}`.
 `seq` è il contatore di chi invia; `Ack` e `Reject` rimandano con `ref` al
@@ -109,17 +126,24 @@ WebSocket in chiaro, messaggi JSON in una busta `{"type", "seq", "payload"}`.
 | --- | --- | --- |
 | C → H | `hello` | versione protocollo, nome, chiave GM (solo UI del master) |
 | H → C | `welcome` | ID giocatore, ruolo, token controllati, snapshot |
-| C → H | `intent` | `move_token`: token e casella di destinazione |
+| C → H | `intent` | una sola azione: `move_token`, `open_door`, `close_door`; per il master `lock_door`, `reveal_cells`, `create_token`, `set_hidden`, `view_as` |
 | H → C | `ack` / `reject` | esito dell'intent; `reject` ha `code` e `reason` |
-| H → C | `entity_update` | nuovo stato di un token e versione del mondo |
+| H → C | `vision_delta` | caselle diventate visibili, non più visibili, dimenticate |
+| H → C | `reveal_chunks` | terreno appena scoperto e bordi cambiati, per chunk 16×16 |
+| H → C | `entity_enter` / `entity_update` / `entity_leave` | token che entrano, cambiano o escono dal campo visivo |
 | C → H | `snapshot_request` | richiesta di uno snapshot completo |
-| H → C | `snapshot` | dimensioni, celle bloccate, token, versione |
+| H → C | `snapshot` | vista completa già filtrata: caselle visibili ed esplorate, bloccate, bordi, token |
 | H ↔ C | `ping` / `pong` | keepalive |
 
-Regole di movimento: 8 direzioni, ogni passo costa 1, le diagonali non
-tagliano gli spigoli delle celle bloccate; gli altri token non bloccano il
-passaggio, solo la destinazione. Un giocatore muove solo i propri token, il
-GM tutti; la velocità vale per entrambi.
+Gli insiemi di caselle viaggiano come tratti orizzontali `[x, y, n]`. Ogni
+messaggio di stato porta la versione della vista del destinatario: un salto
+fa chiedere uno snapshot.
+
+Regole di movimento: 8 direzioni, ogni passo costa 1; muri e porte chiuse
+non si attraversano e le diagonali non tagliano gli spigoli; gli altri token
+non bloccano il passaggio, solo la destinazione. Un giocatore muove solo i
+propri token e solo verso caselle che ha esplorato; il GM muove tutti i token;
+la velocità vale per entrambi.
 
 Identità in Fase 1: il nome. Rientrando con lo stesso nome si ritrovano lo
 stesso giocatore e lo stesso token; due connessioni attive con lo stesso nome
@@ -128,20 +152,20 @@ consegnati via Discord.
 
 ## Roadmap
 
-1. **Rete in LAN** – host e client, mappa a griglia, token, movimento
+1. **Rete in LAN** ✅ – host e client, mappa a griglia, token, movimento
    autoritativo, connessione manuale con indirizzo.
-2. **Nebbia** – muri e porte, shadowcasting, Visible/Explored, chunk,
+2. **Nebbia** ✅ – muri e porte, shadowcasting, Visible/Explored, chunk,
    rivelazione manuale, "vedi come giocatore".
 3. **Discord** – bot incorporato, bottone Unisciti, ticket, schema `gdr://`,
    canale vocale, UPnP, TLS con pinning.
-4. **Rifinitura** – luci e scurovisione, tiri su Discord, salvataggi,
-   relay o bot centrale.
+4. **Rifinitura** – luci e scurovisione, sfondi per chunk, note e trappole,
+   tiri su Discord, salvataggi, relay o bot centrale.
 
 Il documento di riferimento per il design è
 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
 ## Sicurezza
 
-In Fase 1 la connessione è **in chiaro e senza autenticazione** (solo nome):
+Fino alla Fase 3 la connessione è **in chiaro e senza autenticazione** (solo nome):
 usala solo su una rete fidata. TLS con pinning del certificato e ticket
 firmati arrivano in Fase 3.
