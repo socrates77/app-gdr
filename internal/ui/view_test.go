@@ -1,7 +1,9 @@
 package ui
 
 import (
+	"image/color"
 	"math"
+	"reflect"
 	"testing"
 
 	"gdr/internal/client"
@@ -133,5 +135,126 @@ func TestSelectionClick(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestEdgeAt(t *testing.T) {
+	c := camera{offX: 10, offY: 20, zoom: 1} // casella di 40 px
+	tests := []struct {
+		name string
+		x, y float64
+		want proto.EdgeRef
+		ok   bool
+	}{
+		{"centro della casella: nessun bordo", 10 + 60, 20 + 60, proto.EdgeRef{}, false},
+		{"lato ovest di (1,1)", 10 + 42, 20 + 60, proto.EdgeRef{X: 1, Y: 1, Vertical: true}, true},
+		{"lato est di (1,1)", 10 + 78, 20 + 60, proto.EdgeRef{X: 2, Y: 1, Vertical: true}, true},
+		{"lato nord di (1,1)", 10 + 60, 20 + 43, proto.EdgeRef{X: 1, Y: 1}, true},
+		{"lato sud di (1,1)", 10 + 60, 20 + 79, proto.EdgeRef{X: 1, Y: 2}, true},
+		{"vicino allo spigolo vince il più vicino", 10 + 41, 20 + 43, proto.EdgeRef{X: 1, Y: 1, Vertical: true}, true},
+		{"fuori tolleranza", 10 + 50, 20 + 60, proto.EdgeRef{}, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := c.edgeAt(tc.x, tc.y)
+			if ok != tc.ok || (ok && got != tc.want) {
+				t.Errorf("edgeAt = %+v, %v; atteso %+v, %v", got, ok, tc.want, tc.ok)
+			}
+		})
+	}
+}
+
+func doorState(role string, edges ...proto.EdgeState) *client.State {
+	return client.NewState(proto.Welcome{PlayerID: "p1", Role: role, Snapshot: proto.Snapshot{
+		Version: 1, Width: 4, Height: 2, Edges: edges,
+	}})
+}
+
+func TestDoorClick(t *testing.T) {
+	ref := proto.EdgeRef{X: 2, Y: 0, Vertical: true}
+	wall := proto.EdgeRef{X: 1, Y: 1}
+	edge := func(r proto.EdgeRef, s string) proto.EdgeState { return proto.EdgeState{EdgeRef: r, State: s} }
+	tests := []struct {
+		name    string
+		role    string
+		state   string
+		lockMod bool
+		want    doorOp
+		hint    bool
+	}{
+		{"apre una porta chiusa", proto.RolePlayer, proto.EdgeDoorClosed, false, doorOpen, false},
+		{"chiude una porta aperta", proto.RolePlayer, proto.EdgeDoorOpen, false, doorClose, false},
+		{"chiusa a chiave: il giocatore no", proto.RolePlayer, proto.EdgeDoorLocked, false, doorNone, true},
+		{"chiusa a chiave: il GM apre", proto.RoleGM, proto.EdgeDoorLocked, false, doorOpen, false},
+		{"chiave: il giocatore no", proto.RolePlayer, proto.EdgeDoorClosed, true, doorNone, true},
+		{"chiave: il GM chiude a chiave", proto.RoleGM, proto.EdgeDoorOpen, true, doorLock, false},
+		{"chiave: il GM toglie la chiave", proto.RoleGM, proto.EdgeDoorLocked, true, doorClose, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			st := doorState(tc.role, edge(ref, tc.state), edge(wall, proto.EdgeWall))
+			op, hint := doorClick(st, ref, tc.lockMod)
+			if op != tc.want || (hint != "") != tc.hint {
+				t.Errorf("doorClick = %v, %q", op, hint)
+			}
+			if op, _ := doorClick(st, wall, tc.lockMod); op != doorNone {
+				t.Errorf("su un muro: %v", op)
+			}
+			if op, _ := doorClick(st, proto.EdgeRef{X: 3, Y: 1}, tc.lockMod); op != doorNone {
+				t.Errorf("su un bordo sconosciuto: %v", op)
+			}
+		})
+	}
+}
+
+func TestBrush(t *testing.T) {
+	st := doorState(proto.RoleGM)
+	var b brush
+	for _, p := range []proto.Pos{{X: 3, Y: 1}, {X: 0, Y: 0}, {X: 3, Y: 1}, {X: 9, Y: 9}, {X: 1, Y: 0}} {
+		b.add(st, p)
+	}
+	want := []proto.Pos{{X: 0, Y: 0}, {X: 1, Y: 0}, {X: 3, Y: 1}}
+	if got := b.take(); !reflect.DeepEqual(got, want) {
+		t.Errorf("take = %v", got)
+	}
+	if got := b.take(); len(got) != 0 {
+		t.Errorf("il pennello non si è svuotato: %v", got)
+	}
+}
+
+func TestNextViewAs(t *testing.T) {
+	players := []string{"p1", "p2"}
+	got := []string{}
+	cur := ""
+	for i := 0; i < 4; i++ {
+		cur = nextViewAs(players, cur)
+		got = append(got, cur)
+	}
+	if want := []string{"p1", "p2", "", "p1"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("giro = %v", got)
+	}
+	if nextViewAs(nil, "") != "" || nextViewAs(players, "p9") != "" {
+		t.Error("casi limite")
+	}
+}
+
+func TestCellColor(t *testing.T) {
+	tests := []struct {
+		vis     client.Vis
+		blocked bool
+		want    color.RGBA
+		ok      bool
+	}{
+		{client.VisVisible, false, colFloor, true},
+		{client.VisVisible, true, colWall, true},
+		{client.VisExplored, false, colFloorDim, true},
+		{client.VisExplored, true, colWallDim, true},
+		{client.VisUnknown, false, color.RGBA{}, false},
+		{client.VisUnknown, true, color.RGBA{}, false},
+	}
+	for _, tc := range tests {
+		if got, ok := cellColor(tc.vis, tc.blocked); got != tc.want || ok != tc.ok {
+			t.Errorf("cellColor(%v, %v) = %v, %v", tc.vis, tc.blocked, got, ok)
+		}
 	}
 }

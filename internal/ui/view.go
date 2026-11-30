@@ -2,6 +2,7 @@ package ui
 
 import (
 	"math"
+	"sort"
 
 	"gdr/internal/client"
 	"gdr/internal/proto"
@@ -104,4 +105,121 @@ func (s *selection) click(st *client.State, p proto.Pos) (move *proto.MoveToken,
 	mv := &proto.MoveToken{TokenID: s.tokenID, To: p}
 	s.tokenID = ""
 	return mv, ""
+}
+
+// edgeTolerance è la distanza massima (in frazione di casella) dalla linea
+// di un bordo entro cui un clic lo seleziona.
+const edgeTolerance = 0.2
+
+// edgeAt restituisce il bordo sotto il punto (x,y) dello schermo, se il
+// punto è abbastanza vicino alla linea di un bordo.
+func (c camera) edgeAt(x, y float64) (proto.EdgeRef, bool) {
+	fx, fy := (x-c.offX)/c.cellPx(), (y-c.offY)/c.cellPx()
+	cx, cy := math.Floor(fx), math.Floor(fy)
+	dx, dy := fx-cx, fy-cy
+	X, Y := int(cx), int(cy)
+	best, ref := edgeTolerance, proto.EdgeRef{}
+	found := false
+	for _, cand := range []struct {
+		d float64
+		r proto.EdgeRef
+	}{
+		{dx, proto.EdgeRef{X: X, Y: Y, Vertical: true}},
+		{1 - dx, proto.EdgeRef{X: X + 1, Y: Y, Vertical: true}},
+		{dy, proto.EdgeRef{X: X, Y: Y}},
+		{1 - dy, proto.EdgeRef{X: X, Y: Y + 1}},
+	} {
+		if cand.d < best {
+			best, ref, found = cand.d, cand.r, true
+		}
+	}
+	return ref, found
+}
+
+// doorOp è l'azione su una porta scelta da un clic.
+type doorOp int
+
+const (
+	doorNone doorOp = iota
+	doorOpen
+	doorClose
+	doorLock
+)
+
+// doorClick decide cosa fare cliccando sul bordo ref: aprire una porta
+// chiusa, chiudere una aperta; con lockMod il GM chiude a chiave (o toglie
+// la chiave, cioè chiude). hint è un messaggio per l'utente.
+func doorClick(st *client.State, ref proto.EdgeRef, lockMod bool) (doorOp, string) {
+	state, ok := st.Edge(ref)
+	if !ok || !client.IsDoor(state) {
+		return doorNone, ""
+	}
+	if lockMod {
+		if !st.IsGM() {
+			return doorNone, "Solo il master chiude a chiave"
+		}
+		if state == proto.EdgeDoorLocked {
+			return doorClose, ""
+		}
+		return doorLock, ""
+	}
+	switch state {
+	case proto.EdgeDoorOpen:
+		return doorClose, ""
+	case proto.EdgeDoorLocked:
+		if !st.IsGM() {
+			return doorNone, "La porta è chiusa a chiave"
+		}
+	}
+	return doorOpen, ""
+}
+
+// brush raccoglie le caselle toccate da una pennellata del master.
+type brush struct {
+	cells map[proto.Pos]bool
+}
+
+// add aggiunge una casella (solo se dentro la mappa).
+func (b *brush) add(st *client.State, p proto.Pos) {
+	if !st.InBounds(p) {
+		return
+	}
+	if b.cells == nil {
+		b.cells = make(map[proto.Pos]bool)
+	}
+	b.cells[p] = true
+}
+
+// take restituisce le caselle raccolte, ordinate per righe, e svuota il
+// pennello.
+func (b *brush) take() []proto.Pos {
+	out := make([]proto.Pos, 0, len(b.cells))
+	for p := range b.cells {
+		out = append(out, p)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Y != out[j].Y {
+			return out[i].Y < out[j].Y
+		}
+		return out[i].X < out[j].X
+	})
+	b.cells = nil
+	return out
+}
+
+// nextViewAs restituisce il prossimo giocatore per "vedi come" nel giro
+// tutto → p1 → p2 → … → tutto.
+func nextViewAs(players []string, cur string) string {
+	if cur == "" {
+		if len(players) == 0 {
+			return ""
+		}
+		return players[0]
+	}
+	for i, p := range players {
+		if p == cur && i+1 < len(players) {
+			return players[i+1]
+		}
+	}
+	return ""
 }
