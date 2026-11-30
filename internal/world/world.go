@@ -144,6 +144,19 @@ func (wd *World) PlayerRole(id PlayerID) (Role, bool) {
 	return r, ok
 }
 
+// Players restituisce gli ID dei giocatori registrati con il ruolo dato,
+// ordinati.
+func (wd *World) Players(role Role) []PlayerID {
+	var out []PlayerID
+	for id, r := range wd.players {
+		if r == role {
+			out = append(out, id)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out
+}
+
 // AddToken piazza un nuovo token su una casella libera.
 func (wd *World) AddToken(t Token) error {
 	if _, ok := wd.tokens[t.ID]; ok {

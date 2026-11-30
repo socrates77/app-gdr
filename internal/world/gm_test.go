@@ -90,3 +90,13 @@ func TestSetHidden(t *testing.T) {
 		})
 	}
 }
+
+func TestPlayers(t *testing.T) {
+	w := testWorld(t)
+	if got := w.Players(RolePlayer); len(got) != 2 || got[0] != alice || got[1] != bob {
+		t.Errorf("giocatori = %v", got)
+	}
+	if got := w.Players(RoleGM); len(got) != 1 || got[0] != gm {
+		t.Errorf("GM = %v", got)
+	}
+}
