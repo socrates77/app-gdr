@@ -16,6 +16,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"gdr/internal/fog"
 	"gdr/internal/proto"
 	"gdr/internal/world"
 )
@@ -23,6 +24,7 @@ import (
 // Valori predefiniti della configurazione.
 const (
 	DefaultTokenSpeed   = 6
+	DefaultTokenVision  = 12
 	DefaultReadTimeout  = 30 * time.Second
 	DefaultHelloTimeout = 10 * time.Second
 	DefaultWriteTimeout = 5 * time.Second
@@ -34,20 +36,14 @@ const (
 // GMPlayerID è l'ID fisso del master.
 const GMPlayerID world.PlayerID = "gm"
 
-// Visibility decide se un token è visibile a chi guarda. È il punto in cui,
-// dalla Fase 2, si aggancerà la nebbia di guerra (internal/fog).
-type Visibility func(viewer world.PlayerID, role world.Role, t world.Token) bool
-
-// SeeAll è la visibilità della Fase 1: senza nebbia si vede tutto.
-func SeeAll(world.PlayerID, world.Role, world.Token) bool { return true }
-
 // Config configura il server.
 type Config struct {
 	World        *world.World
-	GMKey        string     // chiave che dà il ruolo GM; vuota = nessun GM
-	Spawn        world.Pos  // dove compaiono i token dei nuovi giocatori
-	TokenSpeed   int        // velocità dei nuovi token; 0 = DefaultTokenSpeed
-	Visible      Visibility // nil = SeeAll
+	GMKey        string    // chiave che dà il ruolo GM; vuota = nessun GM
+	Spawn        world.Pos // dove compaiono i token dei nuovi giocatori
+	TokenSpeed   int       // velocità dei nuovi token; 0 = DefaultTokenSpeed
+	TokenVision  int       // raggio di visione dei nuovi token; 0 = DefaultTokenVision
+	GroupVision  bool      // i giocatori condividono la vista
 	Logger       *slog.Logger
 	ReadTimeout  time.Duration // silenzio massimo dal client; 0 = predefinito
 	HelloTimeout time.Duration
@@ -67,6 +63,7 @@ type Server struct {
 
 	// Posseduti dalla goroutine di Run.
 	w          *world.World
+	fog        *fog.Fog
 	conns      map[*conn]struct{}
 	byPlayer   map[world.PlayerID]*conn
 	names      map[string]world.PlayerID
@@ -83,7 +80,11 @@ type conn struct {
 	player world.PlayerID
 	role   world.Role
 	name   string
-	seq    uint64 // usato solo dalla goroutine di Run
+
+	// Usati solo dalla goroutine di Run.
+	seq    uint64
+	view   *view          // ciò che il client sa
+	viewAs world.PlayerID // solo GM: giocatore di cui vede la vista ("" = tutto)
 }
 
 type joinReq struct {
@@ -107,8 +108,8 @@ func New(cfg Config) (*Server, error) {
 	if cfg.TokenSpeed == 0 {
 		cfg.TokenSpeed = DefaultTokenSpeed
 	}
-	if cfg.Visible == nil {
-		cfg.Visible = SeeAll
+	if cfg.TokenVision == 0 {
+		cfg.TokenVision = DefaultTokenVision
 	}
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
@@ -125,7 +126,13 @@ func New(cfg Config) (*Server, error) {
 	if cfg.OutQueue == 0 {
 		cfg.OutQueue = DefaultOutQueue
 	}
+	w, h := cfg.World.Size()
+	fg := fog.New(w, h, fog.Options{GroupVision: cfg.GroupVision})
+	if _, err := fg.Update(cfg.World); err != nil {
+		return nil, fmt.Errorf("server: %w", err)
+	}
 	return &Server{
+		fog:      fg,
 		cfg:      cfg,
 		log:      cfg.Logger,
 		joinCh:   make(chan joinReq),
@@ -324,20 +331,21 @@ func (s *Server) handleJoin(c *conn, h proto.Hello) *proto.Reject {
 		return &proto.Reject{Code: proto.CodeNameInUse, Reason: "nome già in uso in questa sessione"}
 	}
 
-	var spawned *world.Token
 	if isNew {
-		t, err := s.spawnToken(pid)
-		if err != nil {
+		if _, err := s.spawnToken(pid); err != nil {
 			s.nextPlayer--
 			s.log.Error("impossibile piazzare il token", "name", name, "err", err)
 			return &proto.Reject{Code: proto.CodeInternal, Reason: "nessuna casella libera per il token"}
 		}
 		s.names[name] = pid
-		spawned = &t
 	}
 	s.w.AddPlayer(pid, role)
+	// Gli altri vedono il nuovo token (se è in vista); la nebbia del nuovo
+	// giocatore è pronta per il Welcome.
+	s.sync()
 
 	c.player, c.role, c.name = pid, role, name
+	c.view = s.emptyView()
 	s.conns[c] = struct{}{}
 	s.byPlayer[pid] = c
 	s.log.Info("giocatore entrato", "name", name, "player", pid, "role", role, "nuovo", isNew)
@@ -350,12 +358,19 @@ func (s *Server) handleJoin(c *conn, h proto.Hello) *proto.Reject {
 		PlayerID: string(pid),
 		Role:     roleString(role),
 		Tokens:   own,
-		Snapshot: s.snapshot(),
+		Snapshot: s.snapshotFor(c),
 	})
-	if spawned != nil {
-		s.broadcastToken(*spawned, c)
-	}
 	return nil
+}
+
+func (s *Server) emptyView() *view {
+	w, h := s.w.Size()
+	return &view{
+		visible:  fog.NewBitset(w, h),
+		explored: fog.NewBitset(w, h),
+		edges:    make(map[world.EdgeID]world.Edge),
+		tokens:   make(map[world.TokenID]proto.Token),
+	}
 }
 
 func (s *Server) spawnToken(pid world.PlayerID) (world.Token, error) {
@@ -363,7 +378,8 @@ func (s *Server) spawnToken(pid world.PlayerID) (world.Token, error) {
 	if !ok {
 		return world.Token{}, errors.New("mappa piena")
 	}
-	t := world.Token{ID: world.TokenID("t-" + string(pid)), OwnerID: pid, Pos: p, Speed: s.cfg.TokenSpeed}
+	t := world.Token{ID: world.TokenID("t-" + string(pid)), OwnerID: pid, Pos: p,
+		Speed: s.cfg.TokenSpeed, Vision: s.cfg.TokenVision}
 	if err := s.w.AddToken(t); err != nil {
 		return world.Token{}, fmt.Errorf("spawn: %w", err)
 	}
@@ -391,7 +407,7 @@ func (s *Server) handleInbound(in inbound) {
 	case proto.Intent:
 		s.handleIntent(c, in.seq, m)
 	case proto.SnapshotRequest:
-		s.send(c, s.snapshot())
+		s.send(c, s.snapshotFor(c))
 	case proto.Ping:
 		s.send(c, proto.Pong{Nonce: m.Nonce})
 	case proto.Pong:
@@ -402,38 +418,13 @@ func (s *Server) handleInbound(in inbound) {
 	}
 }
 
-func (s *Server) handleIntent(c *conn, seq uint64, in proto.Intent) {
-	mv := in.MoveToken
-	if mv == nil {
-		s.send(c, proto.Reject{Ref: seq, Code: proto.CodeBadRequest, Reason: "intent senza azione"})
-		return
-	}
-	t, err := s.w.ApplyMove(c.player, world.TokenID(mv.TokenID), world.Pos{X: mv.To.X, Y: mv.To.Y})
-	if err != nil {
-		code, reason := rejectFor(err)
-		s.log.Debug("movimento rifiutato", "player", c.player, "token", mv.TokenID, "err", err)
-		s.send(c, proto.Reject{Ref: seq, Code: code, Reason: reason})
-		return
-	}
-	s.broadcastToken(t, nil)
-	s.send(c, proto.Ack{Ref: seq})
-}
-
-// broadcastToken invia l'aggiornamento di un token a tutte le connessioni
-// tranne skip.
-func (s *Server) broadcastToken(t world.Token, skip *conn) {
-	msg := proto.EntityUpdate{Version: s.w.Version(), Token: tokenToProto(t)}
-	for c := range s.conns {
-		if c != skip {
-			s.send(c, msg)
-		}
-	}
-}
-
 // send è l'unica via d'uscita dei messaggi verso i client: applica il filtro
 // di visibilità e accoda il messaggio. Se la coda è piena il client è troppo
 // lento e viene scollegato.
 func (s *Server) send(c *conn, msg proto.Message) {
+	if _, ok := s.conns[c]; !ok {
+		return // già scollegata (es. coda piena durante un sync)
+	}
 	msg, ok := s.viewFor(c, msg)
 	if !ok {
 		return
@@ -453,65 +444,26 @@ func (s *Server) send(c *conn, msg proto.Message) {
 }
 
 // viewFor filtra un messaggio per chi lo riceve. Restituisce false se il
-// messaggio non deve partire affatto.
+// messaggio non deve partire affatto. I messaggi di stato sono già costruiti
+// dalla vista del destinatario (sync, snapshotFor); qui checkLeak li
+// verifica ancora contro la nebbia, come seconda difesa.
 func (s *Server) viewFor(c *conn, msg proto.Message) (proto.Message, bool) {
-	switch m := msg.(type) {
-	case proto.EntityUpdate:
-		if !s.visible(c, m.Token) {
+	switch msg.(type) {
+	case proto.Welcome, proto.Snapshot, proto.EntityEnter, proto.EntityUpdate,
+		proto.EntityLeave, proto.VisionDelta, proto.RevealChunks:
+		if err := s.checkLeak(c, msg); err != nil {
+			s.log.Error("messaggio scartato dal filtro di visibilità",
+				"type", msg.Type(), "player", c.player, "err", err)
 			return nil, false
 		}
-		return m, true
-	case proto.Snapshot:
-		return s.filterSnapshot(c, m), true
-	case proto.Welcome:
-		m.Snapshot = s.filterSnapshot(c, m.Snapshot)
-		return m, true
+		return msg, true
 	case proto.Ack, proto.Reject, proto.Pong, proto.Ping:
-		return m, true // nessun dato di gioco
+		return msg, true // nessun dato di gioco
 	default:
 		// Un tipo nuovo deve essere aggiunto qui esplicitamente.
 		s.log.Error("messaggio senza filtro di visibilità, scartato", "type", msg.Type())
 		return nil, false
 	}
-}
-
-func (s *Server) filterSnapshot(c *conn, snap proto.Snapshot) proto.Snapshot {
-	out := snap
-	out.Tokens = make([]proto.Token, 0, len(snap.Tokens))
-	for _, t := range snap.Tokens {
-		if s.visible(c, t) {
-			out.Tokens = append(out.Tokens, t)
-		}
-	}
-	return out
-}
-
-func (s *Server) visible(c *conn, t proto.Token) bool {
-	return s.cfg.Visible(c.player, c.role, world.Token{
-		ID:      world.TokenID(t.ID),
-		OwnerID: world.PlayerID(t.OwnerID),
-		Pos:     world.Pos{X: t.Pos.X, Y: t.Pos.Y},
-		Speed:   t.Speed,
-	})
-}
-
-// snapshot costruisce la vista completa (non filtrata) del mondo.
-func (s *Server) snapshot() proto.Snapshot {
-	w, h := s.w.Size()
-	snap := proto.Snapshot{Version: s.w.Version(), Width: w, Height: h}
-	var blocked []proto.Pos
-	for y := 0; y < h; y++ {
-		for x := 0; x < w; x++ {
-			if s.w.Blocked(world.Pos{X: x, Y: y}) {
-				blocked = append(blocked, proto.Pos{X: x, Y: y})
-			}
-		}
-	}
-	snap.Blocked = proto.AreaOf(blocked)
-	for _, t := range s.w.Tokens() {
-		snap.Tokens = append(snap.Tokens, tokenToProto(t))
-	}
-	return snap
 }
 
 func (s *Server) drop(c *conn) {
@@ -534,6 +486,8 @@ func tokenToProto(t world.Token) proto.Token {
 		OwnerID: string(t.OwnerID),
 		Pos:     proto.Pos{X: t.Pos.X, Y: t.Pos.Y},
 		Speed:   t.Speed,
+		Vision:  t.Vision,
+		Hidden:  t.Hidden,
 	}
 }
 
@@ -542,31 +496,6 @@ func roleString(r world.Role) string {
 		return proto.RoleGM
 	}
 	return proto.RolePlayer
-}
-
-var rejectCodes = []struct {
-	err  error
-	code string
-}{
-	{world.ErrNotOwner, proto.CodeNotAllowed},
-	{world.ErrUnknownPlayer, proto.CodeNotAllowed},
-	{world.ErrUnknownToken, proto.CodeUnknown},
-	{world.ErrOutOfBounds, proto.CodeOutOfBounds},
-	{world.ErrBlocked, proto.CodeBlocked},
-	{world.ErrOccupied, proto.CodeOccupied},
-	{world.ErrSamePosition, proto.CodeSamePos},
-	{world.ErrUnreachable, proto.CodeUnreachable},
-	{world.ErrTooFar, proto.CodeTooFar},
-}
-
-// rejectFor traduce un errore del mondo in codice e motivo per il client.
-func rejectFor(err error) (string, string) {
-	for _, rc := range rejectCodes {
-		if errors.Is(err, rc.err) {
-			return rc.code, rc.err.Error()
-		}
-	}
-	return proto.CodeInternal, "errore interno"
 }
 
 func validName(n string) (string, error) {

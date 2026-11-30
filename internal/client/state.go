@@ -115,14 +115,48 @@ func fromSnapshot(snap proto.Snapshot, prev *State) *State {
 	return s
 }
 
-// withToken restituisce una copia con il token aggiornato.
-func (s *State) withToken(t proto.Token, version uint64) *State {
-	n := *s
-	n.tokens = make(map[string]proto.Token, len(s.tokens)+1)
-	for k, v := range s.tokens {
-		n.tokens[k] = v
+// versionOf restituisce la versione della vista portata da un messaggio di
+// stato (0 per gli altri).
+func versionOf(msg proto.Message) uint64 {
+	switch m := msg.(type) {
+	case proto.EntityUpdate:
+		return m.Version
+	case proto.EntityEnter:
+		return m.Version
+	case proto.EntityLeave:
+		return m.Version
+	case proto.VisionDelta:
+		return m.Version
+	case proto.RevealChunks:
+		return m.Version
 	}
-	n.tokens[t.ID] = t
-	n.Version = version
+	return 0
+}
+
+// apply restituisce una copia con il messaggio di stato applicato e la
+// versione aggiornata.
+// TODO(fase2/client): terreno e nebbia (VisionDelta, RevealChunks).
+func (s *State) apply(msg proto.Message) *State {
+	n := *s
+	n.Version = versionOf(msg)
+	switch m := msg.(type) {
+	case proto.EntityUpdate:
+		n.tokens = s.copyTokens()
+		n.tokens[m.Token.ID] = m.Token
+	case proto.EntityEnter:
+		n.tokens = s.copyTokens()
+		n.tokens[m.Token.ID] = m.Token
+	case proto.EntityLeave:
+		n.tokens = s.copyTokens()
+		delete(n.tokens, m.TokenID)
+	}
 	return &n
+}
+
+func (s *State) copyTokens() map[string]proto.Token {
+	out := make(map[string]proto.Token, len(s.tokens)+1)
+	for k, v := range s.tokens {
+		out[k] = v
+	}
+	return out
 }

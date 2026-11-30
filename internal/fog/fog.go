@@ -32,9 +32,10 @@ func (d Delta) Empty() bool {
 
 // view è lo stato della nebbia di un giocatore.
 type view struct {
-	visible      *Bitset // visibili all'ultimo Update
-	explored     *Bitset // esplorate ora (Hide può toglierne)
-	sentExplored *Bitset // esplorate all'ultimo Update
+	visible      *Bitset                     // visibili all'ultimo Update
+	explored     *Bitset                     // esplorate ora (Hide può toglierne)
+	sentExplored *Bitset                     // esplorate all'ultimo Update
+	edges        map[world.EdgeID]world.Edge // bordi conosciuti, nell'ultimo stato visto
 }
 
 // Fog tiene la nebbia di tutti i giocatori. Il master non ha nebbia: vede
@@ -64,6 +65,7 @@ func (f *Fog) view(pid world.PlayerID) *view {
 			visible:      NewBitset(f.w, f.h),
 			explored:     NewBitset(f.w, f.h),
 			sentExplored: NewBitset(f.w, f.h),
+			edges:        make(map[world.EdgeID]world.Edge),
 		}
 		f.views[pid] = v
 	}
@@ -100,6 +102,7 @@ func (f *Fog) Update(wd *world.World) (map[world.PlayerID]Delta, error) {
 		return nil, fmt.Errorf("fog update %dx%d su %dx%d: %w", w, h, f.w, f.h, ErrSizeMismatch)
 	}
 	sm := NewSightMap(wd)
+	edges := wd.Edges()
 	players := wd.Players(world.RolePlayer)
 
 	own := make(map[world.PlayerID]*Bitset, len(players))
@@ -129,11 +132,53 @@ func (f *Fog) Update(wd *world.World) (map[world.PlayerID]Delta, error) {
 		}
 		v.visible = vis
 		v.sentExplored = v.explored.Clone()
+		v.rememberEdges(wd, edges)
 		if !d.Empty() {
 			deltas[pid] = d
 		}
 	}
 	return deltas, nil
+}
+
+// rememberEdges aggiorna la memoria dei bordi: quelli visti ora prendono lo
+// stato attuale, quelli non più esplorati da nessun lato si dimenticano, gli
+// altri restano come erano l'ultima volta che sono stati visti.
+func (v *view) rememberEdges(wd *world.World, edges []world.EdgeInfo) {
+	for id := range v.edges {
+		switch {
+		case !edgeTouches(v.sentExplored, id):
+			delete(v.edges, id)
+		case edgeTouches(v.visible, id):
+			if cur := wd.EdgeAt(id); cur == world.EdgeNone {
+				delete(v.edges, id)
+			} else {
+				v.edges[id] = cur
+			}
+		}
+	}
+	for _, e := range edges {
+		if edgeTouches(v.visible, e.ID) {
+			v.edges[e.ID] = e.Edge
+		}
+	}
+}
+
+// edgeTouches dice se una delle due caselle del bordo è nell'insieme.
+func edgeTouches(b *Bitset, e world.EdgeID) bool {
+	a, c := e.Cells()
+	return b.Has(a) || b.Has(c)
+}
+
+// KnownEdges restituisce una copia dei bordi non vuoti che il giocatore
+// conosce, ciascuno nell'ultimo stato in cui l'ha visto.
+func (f *Fog) KnownEdges(pid world.PlayerID) map[world.EdgeID]world.Edge {
+	out := make(map[world.EdgeID]world.Edge)
+	if v, ok := f.views[pid]; ok {
+		for id, e := range v.edges {
+			out[id] = e
+		}
+	}
+	return out
 }
 
 // Visible restituisce una copia delle caselle visibili al giocatore
@@ -169,15 +214,15 @@ func (f *Fog) KnowsCell(pid world.PlayerID, p world.Pos) bool {
 // CanSeeEdge dice se il giocatore vede ora un bordo: basta che veda una
 // delle due caselle che separa.
 func (f *Fog) CanSeeEdge(pid world.PlayerID, e world.EdgeID) bool {
-	a, b := e.Cells()
-	return f.CanSeeCell(pid, a) || f.CanSeeCell(pid, b)
+	v, ok := f.views[pid]
+	return ok && edgeTouches(v.visible, e)
 }
 
 // KnowsEdge dice se il giocatore conosce un bordo (ne ha esplorato almeno
 // una delle due caselle).
 func (f *Fog) KnowsEdge(pid world.PlayerID, e world.EdgeID) bool {
-	a, b := e.Cells()
-	return f.KnowsCell(pid, a) || f.KnowsCell(pid, b)
+	v, ok := f.views[pid]
+	return ok && edgeTouches(v.sentExplored, e)
 }
 
 // CanSeeToken dice se il giocatore vede il token: i propri sempre, gli altri

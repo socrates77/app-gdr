@@ -265,3 +265,78 @@ func TestEdges(t *testing.T) {
 		})
 	}
 }
+
+// Corridoio 8×1 con una porta chiusa tra (4,0) e (5,0); Alice in (4,0) con
+// raggio di visione 1.
+func corridor(t *testing.T) *world.World {
+	t.Helper()
+	w, _ := parse(t, "+-+-+-+-+-+-+-+-+", "|. . . . .d. . .|", "+-+-+-+-+-+-+-+-+")
+	w.AddPlayer(alice, world.RolePlayer)
+	w.AddPlayer(gm, world.RoleGM)
+	if err := w.AddToken(world.Token{ID: "a", OwnerID: alice, Pos: world.Pos{X: 4, Y: 0}, Speed: 6, Vision: 1}); err != nil {
+		t.Fatal(err)
+	}
+	return w
+}
+
+func TestKnownEdges(t *testing.T) {
+	w := corridor(t)
+	f := New(8, 1, Options{})
+	door := world.EdgeID{X: 5, Y: 0, Vertical: true}
+	far := world.EdgeID{X: 6, Y: 0, Vertical: true} // vuoto
+	setDoor := func(e world.Edge) {
+		t.Helper()
+		if err := w.SetDoor(gm, door, e); err != nil {
+			t.Fatal(err)
+		}
+		update(t, f, w)
+	}
+	move := func(x int) {
+		t.Helper()
+		if _, err := w.ApplyMove(gm, "a", world.Pos{X: x, Y: 0}); err != nil {
+			t.Fatal(err)
+		}
+		update(t, f, w)
+	}
+	update(t, f, w)
+	// Da (4,0) con raggio 1 e porta chiusa: le caselle 3 e 4, con i loro
+	// tratti di perimetro nord e sud, e la porta.
+	if k := f.KnownEdges(alice); k[door] != world.EdgeDoorClosed || len(k) != 5 {
+		t.Fatalf("bordi conosciuti = %v", k)
+	}
+
+	setDoor(world.EdgeDoorOpen)
+	if k := f.KnownEdges(alice); k[door] != world.EdgeDoorOpen {
+		t.Fatalf("porta aperta = %v", k[door])
+	}
+	if _, ok := f.KnownEdges(alice)[far]; ok {
+		t.Error("un bordo vuoto non va ricordato")
+	}
+
+	// Lontano dalla porta: il GM la chiude a chiave, Alice la ricorda aperta.
+	move(1)
+	setDoor(world.EdgeDoorLocked)
+	if !f.KnowsEdge(alice, door) || f.CanSeeEdge(alice, door) {
+		t.Fatal("la porta deve essere conosciuta ma non vista")
+	}
+	if k := f.KnownEdges(alice); k[door] != world.EdgeDoorOpen {
+		t.Errorf("ultimo stato visto = %v, atteso aperta", k[door])
+	}
+
+	// Tornata vicino, la vede chiusa a chiave.
+	move(4)
+	if k := f.KnownEdges(alice); k[door] != world.EdgeDoorLocked {
+		t.Errorf("porta rivista = %v", k[door])
+	}
+
+	// Richiuse dal master le caselle ai due lati, la porta è dimenticata.
+	move(1)
+	f.Hide(row(4, 0, 5, 0))
+	update(t, f, w)
+	if _, ok := f.KnownEdges(alice)[door]; ok {
+		t.Error("la porta è ancora ricordata dopo la richiusura")
+	}
+	if len(f.KnownEdges("mallory")) != 0 {
+		t.Error("un giocatore sconosciuto conosce dei bordi")
+	}
+}

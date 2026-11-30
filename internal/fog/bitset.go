@@ -56,6 +56,29 @@ func (b *Bitset) Unset(p world.Pos) {
 	}
 }
 
+// Fill aggiunge all'insieme tutte le caselle della griglia.
+func (b *Bitset) Fill() {
+	for i := range b.words {
+		b.words[i] = ^uint64(0)
+	}
+	if r := (b.w * b.h) % 64; r != 0 {
+		b.words[len(b.words)-1] = 1<<r - 1
+	}
+}
+
+// SubsetOf dice se tutte le caselle di b sono anche in o (stesse dimensioni).
+func (b *Bitset) SubsetOf(o *Bitset) bool {
+	if b.w != o.w || b.h != o.h {
+		return false
+	}
+	for i := range b.words {
+		if b.words[i]&^o.words[i] != 0 {
+			return false
+		}
+	}
+	return true
+}
+
 // Clone restituisce una copia indipendente.
 func (b *Bitset) Clone() *Bitset {
 	c := &Bitset{w: b.w, h: b.h, words: make([]uint64, len(b.words))}

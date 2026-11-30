@@ -49,3 +49,21 @@ func TestBitset(t *testing.T) {
 		t.Error("dimensioni negative")
 	}
 }
+
+func TestBitsetFillSubset(t *testing.T) {
+	for _, size := range [][2]int{{8, 8}, {70, 3}, {1, 1}} {
+		b := NewBitset(size[0], size[1])
+		b.Fill()
+		if b.Count() != size[0]*size[1] {
+			t.Errorf("%v: Fill = %d caselle", size, b.Count())
+		}
+		e := NewBitset(size[0], size[1])
+		e.Set(world.Pos{X: 0, Y: 0})
+		if !e.SubsetOf(b) || b.SubsetOf(e) && size != [2]int{1, 1} {
+			t.Errorf("%v: SubsetOf sbagliato", size)
+		}
+	}
+	if NewBitset(2, 2).SubsetOf(NewBitset(4, 1)) {
+		t.Error("dimensioni diverse")
+	}
+}
