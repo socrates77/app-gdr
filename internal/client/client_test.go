@@ -46,7 +46,13 @@ func startServer(t *testing.T) *killableServer {
 	for y := 0; y < 5; y++ {
 		_ = w.SetBlocked(world.Pos{X: 4, Y: y}, true)
 	}
-	srv, err := server.New(server.Config{World: w, GMKey: testGMKey, Spawn: world.Pos{X: 1, Y: 1}})
+	return startServerWith(t, w, world.Pos{X: 1, Y: 1})
+}
+
+// startServerWith avvia un server vero sul mondo dato.
+func startServerWith(t *testing.T, w *world.World, spawn world.Pos) *killableServer {
+	t.Helper()
+	srv, err := server.New(server.Config{World: w, GMKey: testGMKey, Spawn: spawn})
 	if err != nil {
 		t.Fatal(err)
 	}

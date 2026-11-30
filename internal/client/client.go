@@ -82,7 +82,8 @@ type Client struct {
 }
 
 type command struct {
-	move *proto.MoveToken
+	intent  proto.Intent
+	tokenID string // per gli eventi, se l'intent riguarda un token
 }
 
 // URLFromAddr trasforma "host:porta" nell'URL WebSocket del server.
@@ -141,13 +142,56 @@ func (c *Client) State() *State { return c.state.Load() }
 // Events restituisce il canale delle notifiche per la UI.
 func (c *Client) Events() <-chan Event { return c.events }
 
-// Move propone lo spostamento di un token. Non blocca: l'esito arriva come
-// evento e, se accettato, nello stato.
+// Le azioni non bloccano: l'esito arriva come evento (Ack o Reject) e, se
+// accettato, nello stato.
+
+// Move propone lo spostamento di un token.
 func (c *Client) Move(tokenID string, to proto.Pos) {
+	c.do(command{intent: proto.Intent{MoveToken: &proto.MoveToken{TokenID: tokenID, To: to}}, tokenID: tokenID})
+}
+
+// OpenDoor chiede di aprire una porta.
+func (c *Client) OpenDoor(e proto.EdgeRef) {
+	c.do(command{intent: proto.Intent{OpenDoor: &proto.DoorAction{Edge: e}}})
+}
+
+// CloseDoor chiede di chiudere una porta (al GM toglie anche la chiave).
+func (c *Client) CloseDoor(e proto.EdgeRef) {
+	c.do(command{intent: proto.Intent{CloseDoor: &proto.DoorAction{Edge: e}}})
+}
+
+// LockDoor chiede di chiudere a chiave una porta (GM).
+func (c *Client) LockDoor(e proto.EdgeRef) {
+	c.do(command{intent: proto.Intent{LockDoor: &proto.DoorAction{Edge: e}}})
+}
+
+// Reveal rivela le caselle a tutti i giocatori, o le richiude (GM).
+func (c *Client) Reveal(cells []proto.Pos, hide bool) {
+	c.do(command{intent: proto.Intent{RevealCells: &proto.RevealCells{Cells: proto.AreaOf(cells), Hide: hide}}})
+}
+
+// CreateNPC crea un PNG nella casella data (GM); velocità e visione 0 =
+// valori predefiniti dell'host.
+func (c *Client) CreateNPC(p proto.Pos, vision int, hidden bool) {
+	c.do(command{intent: proto.Intent{CreateToken: &proto.CreateToken{Pos: p, Vision: vision, Hidden: hidden}}})
+}
+
+// SetHidden nasconde o mostra un token ai giocatori (GM).
+func (c *Client) SetHidden(tokenID string, hidden bool) {
+	c.do(command{intent: proto.Intent{SetHidden: &proto.SetHidden{TokenID: tokenID, Hidden: hidden}}, tokenID: tokenID})
+}
+
+// ViewAs mostra la mappa come la vede un giocatore; "" torna alla vista
+// completa (GM).
+func (c *Client) ViewAs(playerID string) {
+	c.do(command{intent: proto.Intent{ViewAs: &proto.ViewAs{PlayerID: playerID}}})
+}
+
+func (c *Client) do(cmd command) {
 	select {
-	case c.cmds <- command{move: &proto.MoveToken{TokenID: tokenID, To: to}}:
+	case c.cmds <- cmd:
 	default:
-		c.emit(Event{Kind: EventReject, TokenID: tokenID, Code: CodeNotConnected, Reason: "troppe richieste in coda"})
+		c.emit(Event{Kind: EventReject, TokenID: cmd.tokenID, Code: CodeNotConnected, Reason: "troppe richieste in coda"})
 	}
 }
 
@@ -251,14 +295,11 @@ func (c *Client) session(ctx context.Context) (welcomed bool, err error) {
 				return true, err
 			}
 		case cmd := <-c.cmds:
-			if cmd.move == nil {
-				continue
-			}
-			s, err := write(proto.Intent{MoveToken: cmd.move})
+			s, err := write(cmd.intent)
 			if err != nil {
 				return true, err
 			}
-			pending[s] = cmd.move.TokenID
+			pending[s] = cmd.tokenID
 		case m := <-in:
 			switch msg := m.msg.(type) {
 			case proto.EntityUpdate, proto.EntityEnter, proto.EntityLeave,
@@ -366,9 +407,7 @@ func (c *Client) drainCommands() {
 	for {
 		select {
 		case cmd := <-c.cmds:
-			if cmd.move != nil {
-				c.emit(Event{Kind: EventReject, TokenID: cmd.move.TokenID, Code: CodeNotConnected, Reason: "non connesso all'host"})
-			}
+			c.emit(Event{Kind: EventReject, TokenID: cmd.tokenID, Code: CodeNotConnected, Reason: "non connesso all'host"})
 		default:
 			return
 		}
