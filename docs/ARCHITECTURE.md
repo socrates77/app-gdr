@@ -211,6 +211,8 @@ gdr/
 | Segreti | `github.com/zalando/go-keyring` | token del bot nel portachiavi di sistema |
 | Ticket firmati | `crypto/ed25519` (stdlib) | firma e verifica dei ticket |
 
+Rilasci: a ogni tag `vX.Y.Z` (Semantic Versioning) una GitHub Action su un runner macOS esegue i controlli e costruisce l'eseguibile per macOS (universale, con cgo, unito con `lipo`) e quello per Windows (senza cgo, compilato dallo stesso runner), poi crea la GitHub Release con le note di `CHANGELOG.md`. Usa solo le action ufficiali `actions/checkout` e `actions/setup-go`, fissate a un commit, e la CLI `gh` del runner. Gli eseguibili non sono firmati: firma e notarizzazione (e il pacchetto `.app` che serve allo schema `gdr://` su macOS) restano da fare.
+
 Schema URI: l'installer registra `gdr://` (registro di Windows, `.desktop` su Linux, `Info.plist` su macOS). Se l'app è già aperta, la seconda istanza passa il link alla prima tramite un socket locale.
 
 ## Sicurezza, rischi e roadmap

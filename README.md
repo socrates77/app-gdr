@@ -30,6 +30,29 @@ voce: lo stato di gioco viaggia sempre sul collegamento diretto host↔client.
   Linux servono le librerie di sviluppo X11/OpenGL (vedi la
   [guida di Ebitengine](https://ebitengine.org/en/documents/install.html)).
 
+## Scaricare
+
+Ogni versione ha la sua pagina nelle
+[Release](https://github.com/socrates77/app-gdr/releases) del repository, con
+due archivi:
+
+- `gdr-X.Y.Z-macos-universal.zip`: eseguibile per Mac, Intel e Apple Silicon;
+- `gdr-X.Y.Z-windows-amd64.zip`: eseguibile per Windows a 64 bit;
+
+e il file `SHA256SUMS.txt` per verificarli (`shasum -a 256 -c SHA256SUMS.txt`).
+
+Gli eseguibili non sono ancora firmati, quindi il sistema li blocca al primo
+avvio:
+
+- **macOS:** dopo aver estratto l'archivio, `xattr -d com.apple.quarantine gdr`
+  nel Terminale (oppure Impostazioni di Sistema → Privacy e sicurezza → "Apri
+  comunque");
+- **Windows:** nella finestra di SmartScreen, "Ulteriori informazioni" →
+  "Esegui comunque".
+
+Si avviano da terminale con le opzioni descritte sotto (`./gdr --host :7777`,
+`gdr.exe --join ...`).
+
 ## Compilare e provare
 
 ```sh
@@ -101,6 +124,21 @@ Ogni passo aggiunge le sue voci sotto `Unreleased`; a fine fase diventano una
 nuova versione, con un tag `vX.Y.Z`. La versione del binario è in
 `cmd/gdr/version.go` (con suffisso `-dev` tra un rilascio e l'altro).
 
+Rilasciare una versione:
+
+1. sul branch di fine fase: in `CHANGELOG.md` la sezione `Unreleased` diventa
+   `## [X.Y.Z] - AAAA-MM-GG`, con una nuova `Unreleased` vuota sopra e i link
+   di confronto aggiornati in fondo; `version.go` passa a `X.Y.Z`;
+2. merge in `main` e pubblicazione, come per ogni passo;
+3. `git tag -a vX.Y.Z -m "X.Y.Z – ..."` sul merge e `git push origin vX.Y.Z`:
+   la GitHub Action `Rilascio` (`.github/workflows/release.yml`) esegue i
+   controlli, costruisce gli eseguibili e crea la release; se manca la
+   sezione della versione nel changelog, si ferma;
+4. `version.go` passa alla prossima versione con `-dev`.
+
+L'action si può avviare anche a mano su un tag esistente (Actions → Rilascio
+→ Run workflow), per creare o rifare la sua release.
+
 Convenzioni (dettagli in `CLAUDE.md`): codice di dominio in `internal/`;
 `world`, `fog` e `proto` restano logica pura senza rete, UI o Discord; lo
 stato del `World` lo possiede una sola goroutine; errori con `%w`, log con
@@ -119,6 +157,7 @@ internal/client/    connessione, stato locale immutabile, riconnessione con back
 internal/ui/        finestra Ebitengine: nebbia, muri, porte, token, strumenti del master
 internal/integration/ test di integrazione host+client su rete in memoria
 docs/               architettura e avanzamento
+.github/            action di rilascio e script per le note dal changelog
 ```
 
 Package previsti nelle fasi successive: `bridge` (Discord), `store`

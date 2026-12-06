@@ -1,0 +1,139 @@
+# Rilascio: a ogni tag vX.Y.Z costruisce gli eseguibili per macOS (universale,
+# Intel e Apple Silicon) e Windows (x86-64) e li pubblica in una GitHub
+# Release, con le note prese da CHANGELOG.md e le impronte SHA-256.
+#
+# Si può anche avviare a mano (Actions → Rilascio → Run workflow) su un tag
+# già esistente, per creare o rifare la sua release.
+name: Rilascio
+
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag esistente da costruire (es. v0.2.0)"
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rilascio-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  rilascio:
+    name: Test, eseguibili e release
+    # Su macOS: l'eseguibile per Mac usa cgo e si compila nativamente; quello
+    # per Windows non usa cgo e si compila da qui.
+    runs-on: macos-latest
+    permissions:
+      contents: write # per creare la release
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+    steps:
+      - name: Checkout del ramo principale (script e CHANGELOG)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          path: principale
+
+      - name: Checkout del tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.TAG }}
+          path: sorgente
+
+      - name: Versione dal tag
+        id: versione
+        run: |
+          if ! git -C principale rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+            echo "::error::$TAG non è un tag del repository"
+            exit 1
+          fi
+          version="${TAG#v}"
+          if ! printf '%s' "$version" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$'; then
+            echo "::error::il tag $TAG non è nella forma vX.Y.Z del Semantic Versioning"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          case "$version" in
+            *-*) echo "prerelease=--prerelease" >> "$GITHUB_OUTPUT" ;;
+            *) echo "prerelease=" >> "$GITHUB_OUTPUT" ;;
+          esac
+
+      - name: Note di rilascio dal CHANGELOG
+        env:
+          VERSION: ${{ steps.versione.outputs.version }}
+        run: |
+          script=principale/.github/scripts/release-notes.sh
+          # Prima il CHANGELOG del tag, poi quello del ramo principale (per i
+          # tag creati prima che esistesse il CHANGELOG).
+          if [ -f sorgente/CHANGELOG.md ] && sh "$script" "$VERSION" sorgente/CHANGELOG.md > note.md; then
+            echo "note dal CHANGELOG del tag"
+          elif sh "$script" "$VERSION" principale/CHANGELOG.md > note.md; then
+            echo "note dal CHANGELOG di $DEFAULT_BRANCH"
+          else
+            echo "::error::manca la sezione ## [$VERSION] in CHANGELOG.md"
+            exit 1
+          fi
+          cat note.md
+
+      - name: Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: sorgente/go.mod
+          cache-dependency-path: sorgente/go.sum
+
+      - name: Controlli
+        working-directory: sorgente
+        run: |
+          test -z "$(gofmt -l .)" || { gofmt -l .; echo "::error::file non formattati"; exit 1; }
+          go vet ./...
+          go test -race ./...
+
+      - name: Eseguibili
+        working-directory: sorgente
+        env:
+          VERSION: ${{ steps.versione.outputs.version }}
+        run: |
+          ldflags="-s -w -X main.version=$VERSION"
+          mkdir -p build ../dist
+
+          # macOS: un solo eseguibile per Intel e Apple Silicon.
+          CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags "$ldflags" -o build/gdr-arm64 ./cmd/gdr
+          CGO_ENABLED=1 GOOS=darwin GOARCH=amd64 go build -trimpath -ldflags "$ldflags" -o build/gdr-amd64 ./cmd/gdr
+          mkdir -p build/macos
+          lipo -create -output build/macos/gdr build/gdr-arm64 build/gdr-amd64
+          lipo -info build/macos/gdr
+          # Le versioni precedenti alla 0.3.0 non hanno ancora --version.
+          if [ -f cmd/gdr/version.go ]; then
+            test "$(build/macos/gdr --version)" = "gdr $VERSION"
+          fi
+          (cd build/macos && zip -q "../../../dist/gdr-$VERSION-macos-universal.zip" gdr)
+
+          # Windows: Ebitengine non richiede cgo.
+          mkdir -p build/windows
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "$ldflags" -o build/windows/gdr.exe ./cmd/gdr
+          (cd build/windows && zip -q "../../../dist/gdr-$VERSION-windows-amd64.zip" gdr.exe)
+
+          cd ../dist
+          shasum -a 256 *.zip > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ steps.versione.outputs.version }}
+          PRERELEASE: ${{ steps.versione.outputs.prerelease }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+            gh release edit "$TAG" --title "gdr $VERSION" --notes-file note.md
+          else
+            gh release create "$TAG" dist/* --verify-tag --title "gdr $VERSION" --notes-file note.md $PRERELEASE
+          fi
