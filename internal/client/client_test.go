@@ -313,9 +313,9 @@ func TestURLFromAddr(t *testing.T) {
 		want    string
 		wantErr bool
 	}{
-		{"192.168.1.10:7777", "ws://192.168.1.10:7777/ws", false},
-		{"localhost:7777", "ws://localhost:7777/ws", false},
-		{"[::1]:7777", "ws://[::1]:7777/ws", false},
+		{"192.168.1.10:7777", "wss://192.168.1.10:7777/ws", false},
+		{"localhost:7777", "wss://localhost:7777/ws", false},
+		{"[::1]:7777", "wss://[::1]:7777/ws", false},
 		{"192.168.1.10", "", true},
 		{"ws://host:7777", "", true},
 	}

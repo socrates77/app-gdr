@@ -7,12 +7,14 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
 
+	"gdr/internal/netutil"
 	"gdr/internal/proto"
 )
 
@@ -37,10 +39,11 @@ var ErrRejected = errors.New("ingresso rifiutato dall'host")
 
 // Config configura il client.
 type Config struct {
-	URL          string // es. ws://192.168.1.10:7777/ws (vedi URLFromAddr)
+	URL          string // es. wss://192.168.1.10:7777/ws (vedi URLFromAddr)
+	Fingerprint  string // impronta del certificato dell'host; obbligatoria con wss://
 	Name         string
 	GMKey        string       // solo per la UI del master
-	HTTPClient   *http.Client // nil = http.DefaultClient; i test lo usano per la rete in memoria
+	HTTPClient   *http.Client // nil = client HTTP standard; i test lo usano per la rete in memoria
 	Logger       *slog.Logger
 	PingInterval time.Duration
 	ReadTimeout  time.Duration // 0 = 3 × PingInterval
@@ -86,7 +89,7 @@ type command struct {
 	tokenID string // per gli eventi, se l'intent riguarda un token
 }
 
-// URLFromAddr trasforma "host:porta" nell'URL WebSocket del server.
+// URLFromAddr trasforma "host:porta" nell'URL WebSocket su TLS del server.
 func URLFromAddr(addr string) (string, error) {
 	if strings.Contains(addr, "://") {
 		return "", fmt.Errorf("indirizzo %q: atteso host:porta", addr)
@@ -94,13 +97,38 @@ func URLFromAddr(addr string) (string, error) {
 	if _, _, err := net.SplitHostPort(addr); err != nil {
 		return "", fmt.Errorf("indirizzo %q: %w", addr, err)
 	}
-	return "ws://" + addr + "/ws", nil
+	return "wss://" + addr + "/ws", nil
 }
 
 // New crea un client; la connessione parte con Run.
+//
+// Con un URL wss:// il client accetta solo il certificato con l'impronta
+// cfg.Fingerprint (pinning). Gli URL ws:// in chiaro restano per i test dei
+// package server e client.
 func New(cfg Config) (*Client, error) {
 	if cfg.URL == "" {
 		return nil, errors.New("client: URL mancante")
+	}
+	u, err := url.Parse(cfg.URL)
+	if err != nil {
+		return nil, fmt.Errorf("client: URL: %w", err)
+	}
+	switch u.Scheme {
+	case "wss":
+		if cfg.Fingerprint == "" {
+			return nil, errors.New("client: manca l'impronta del certificato dell'host")
+		}
+		hc, err := pinnedHTTPClient(cfg.HTTPClient, cfg.Fingerprint)
+		if err != nil {
+			return nil, fmt.Errorf("client: %w", err)
+		}
+		cfg.HTTPClient = hc
+	case "ws":
+		if cfg.Fingerprint != "" {
+			return nil, errors.New("client: impronta indicata ma URL senza TLS")
+		}
+	default:
+		return nil, fmt.Errorf("client: schema %q non supportato", u.Scheme)
 	}
 	if strings.TrimSpace(cfg.Name) == "" {
 		return nil, errors.New("client: nome mancante")
@@ -197,7 +225,9 @@ func (c *Client) do(cmd command) {
 
 // Run tiene viva la connessione finché ctx non viene annullato, ricollegandosi
 // con backoff. Restituisce un errore che avvolge ErrRejected se l'host
-// rifiuta l'ingresso in modo definitivo (chiave GM, versione, nome non valido).
+// rifiuta l'ingresso in modo definitivo (chiave GM, versione, nome non
+// valido), oppure netutil.ErrPinMismatch se il certificato dell'host non ha
+// l'impronta attesa: in entrambi i casi riprovare non serve.
 func (c *Client) Run(ctx context.Context) error {
 	backoff := c.cfg.BackoffMin
 	for {
@@ -205,7 +235,7 @@ func (c *Client) Run(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return nil
 		}
-		if errors.Is(err, ErrRejected) {
+		if errors.Is(err, ErrRejected) || errors.Is(err, netutil.ErrPinMismatch) {
 			return err
 		}
 		if welcomed {
@@ -223,6 +253,33 @@ func (c *Client) Run(ctx context.Context) error {
 		}
 		backoff = min(2*backoff, c.cfg.BackoffMax)
 	}
+}
+
+// pinnedHTTPClient copia base (o il client standard) sostituendo la
+// configurazione TLS con quella che verifica l'impronta fp.
+func pinnedHTTPClient(base *http.Client, fp string) (*http.Client, error) {
+	tlsCfg, err := netutil.PinnedClientConfig(fp)
+	if err != nil {
+		return nil, err
+	}
+	var tr *http.Transport
+	switch {
+	case base == nil || base.Transport == nil:
+		tr = http.DefaultTransport.(*http.Transport).Clone()
+	default:
+		t, ok := base.Transport.(*http.Transport)
+		if !ok {
+			return nil, errors.New("pinning: il client HTTP deve usare un *http.Transport")
+		}
+		tr = t.Clone()
+	}
+	tr.TLSClientConfig = tlsCfg
+	tr.Proxy = nil // la connessione va diretta all'host
+	hc := &http.Client{Transport: tr}
+	if base != nil {
+		hc.Timeout = base.Timeout
+	}
+	return hc, nil
 }
 
 type incoming struct {

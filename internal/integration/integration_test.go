@@ -2,6 +2,7 @@ package integration
 
 import (
 	"context"
+	"crypto/tls"
 	"net"
 	"net/http"
 	"reflect"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"gdr/internal/client"
+	"gdr/internal/netutil"
 	"gdr/internal/proto"
 	"gdr/internal/server"
 	"gdr/internal/world"
@@ -66,6 +68,7 @@ func (memAddr) String() string  { return "mem" }
 
 type host struct {
 	url  string
+	fp   string // impronta del certificato di sessione
 	http *http.Client
 }
 
@@ -101,6 +104,11 @@ func startHostWith(t *testing.T, w *world.World, spawn world.Pos) host {
 		_ = srv.Run(ctx)
 	}()
 
+	// Come il vero host: WebSocket su TLS con un certificato di sessione.
+	sc, err := netutil.NewSessionCert(time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
 	ln := newMemListener()
 	mux := http.NewServeMux()
 	mux.Handle("/ws", srv)
@@ -108,7 +116,7 @@ func startHostWith(t *testing.T, w *world.World, spawn world.Pos) host {
 	serveDone := make(chan struct{})
 	go func() {
 		defer close(serveDone)
-		_ = hs.Serve(ln)
+		_ = hs.Serve(tls.NewListener(ln, sc.ServerConfig()))
 	}()
 	t.Cleanup(func() {
 		cancel()
@@ -117,7 +125,8 @@ func startHostWith(t *testing.T, w *world.World, spawn world.Pos) host {
 		<-serveDone
 	})
 	return host{
-		url:  "ws://mem/ws",
+		url:  "wss://mem/ws",
+		fp:   sc.Fingerprint,
 		http: &http.Client{Transport: &http.Transport{DialContext: ln.DialContext}},
 	}
 }
@@ -135,7 +144,7 @@ func (h host) connect(t *testing.T, name string) player {
 func (h host) connectKey(t *testing.T, name, key string) player {
 	t.Helper()
 	c, err := client.New(client.Config{
-		URL: h.url, Name: name, GMKey: key, HTTPClient: h.http,
+		URL: h.url, Fingerprint: h.fp, Name: name, GMKey: key, HTTPClient: h.http,
 		BackoffMin: 10 * time.Millisecond, BackoffMax: 50 * time.Millisecond,
 	})
 	if err != nil {
