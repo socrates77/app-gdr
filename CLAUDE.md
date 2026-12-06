@@ -38,3 +38,5 @@ go test ./...     # con -race per server/ e client/
 - Scrivi i test insieme al codice: test di tabella per `world` e `fog`, test di integrazione host+client in memoria per `server` e `client`.
 - A fine fase aggiorna `docs/PROGRESS.md` con: cosa è stato fatto, come provarlo a mano, cosa resta aperto.
 - Messaggi di commit e commenti in italiano; identificatori Go in inglese.
+- Tieni aggiornato un file CHANGELOG.md costruito secondo gli esempi forniti in questo sito https://keepachangelog.com/it-IT/1.1.0/
+- Per le versioni utilizza li standard SemVer https://semver.org/lang/it/
