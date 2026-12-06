@@ -131,13 +131,17 @@ Rilasciare una versione:
    di confronto aggiornati in fondo; `version.go` passa a `X.Y.Z`;
 2. merge in `main` e pubblicazione, come per ogni passo;
 3. `git tag -a vX.Y.Z -m "X.Y.Z – ..."` sul merge e `git push origin vX.Y.Z`:
-   la GitHub Action `Rilascio` (`.github/workflows/release.yml`) esegue i
-   controlli, costruisce gli eseguibili e crea la release; se manca la
-   sezione della versione nel changelog, si ferma;
+   la GitHub Action `Rilascio` (`.github/workflows/release.yml`), su un
+   runner Linux, esegue i controlli, costruisce gli eseguibili per macOS e
+   Windows (senza cgo, uniti in un eseguibile universale per Mac con
+   `internal/tools/makefat`) e crea la release; se manca la sezione della
+   versione nel changelog, si ferma;
 4. `version.go` passa alla prossima versione con `-dev`.
 
 L'action si può avviare anche a mano su un tag esistente (Actions → Rilascio
-→ Run workflow), per creare o rifare la sua release.
+→ Run workflow), per creare o rifare la sua release; per i tag vecchi c'è
+l'opzione di saltare i test (`v0.2.0` ha un test che a volte fallisce,
+corretto dopo).
 
 Convenzioni (dettagli in `CLAUDE.md`): codice di dominio in `internal/`;
 `world`, `fog` e `proto` restano logica pura senza rete, UI o Discord; lo
@@ -156,6 +160,7 @@ internal/server/    WebSocket, loop che possiede il World, vista per connessione
 internal/client/    connessione, stato locale immutabile, riconnessione con backoff
 internal/ui/        finestra Ebitengine: nebbia, muri, porte, token, strumenti del master
 internal/integration/ test di integrazione host+client su rete in memoria
+internal/tools/     strumenti di sviluppo (makefat: eseguibile universale per Mac)
 docs/               architettura e avanzamento
 .github/            action di rilascio e script per le note dal changelog
 ```

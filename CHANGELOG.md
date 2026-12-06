@@ -16,11 +16,13 @@ della roadmap porta una nuova versione minor.
   `-ldflags "-X main.version=..."`.
 - Questo changelog e la numerazione delle versioni secondo il Semantic
   Versioning, con un tag git per ogni rilascio.
-- Rilasci automatici: a ogni tag `vX.Y.Z` una GitHub Action esegue i
-  controlli, costruisce l'eseguibile per macOS (universale, Intel e Apple
+- Rilasci automatici: a ogni tag `vX.Y.Z` una GitHub Action su Linux esegue
+  i controlli, costruisce l'eseguibile per macOS (universale, Intel e Apple
   Silicon) e quello per Windows (x86-64) e li pubblica in una GitHub Release
   con le note di questo changelog e le impronte SHA-256. Si può avviare anche
-  a mano su un tag già esistente.
+  a mano su un tag già esistente, con l'opzione di saltare i test.
+- `internal/tools/makefat`: unisce gli eseguibili per Mac delle due
+  architetture in uno universale (come `lipo`, ma anche su Linux).
 
 ### Fixed
 
