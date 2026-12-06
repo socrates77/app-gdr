@@ -45,6 +45,10 @@ func TestPlayersInSeparateRoomsSeeEachOtherThroughDoor(t *testing.T) {
 	gm := h.connectKey(t, "Master", gmKey)
 	alice := h.connect(t, "Alice")
 	bob := h.connect(t, "Bob")
+	// All'inizio sono nella stessa stanza: aspettare che si vedano, prima di
+	// controllare che smettano di vedersi.
+	eventually(t, "Alice vede Bob all'ingresso", func() bool { return sees(alice, "t-p2") })
+	eventually(t, "Bob vede Alice all'ingresso", func() bool { return sees(bob, "t-p1") })
 
 	// Il master porta Bob nella stanza est e richiude la porta.
 	ack(t, gm, "apre", func() { gm.OpenDoor(door) })
@@ -54,9 +58,16 @@ func TestPlayersInSeparateRoomsSeeEachOtherThroughDoor(t *testing.T) {
 	eventually(t, "Alice non vede Bob", func() bool { return !sees(alice, "t-p2") })
 	eventually(t, "Bob non vede Alice", func() bool { return !sees(bob, "t-p1") })
 	east := proto.Pos{X: 7, Y: 2}
-	if v := alice.State().Vis(east); v == client.VisVisible {
-		t.Errorf("Alice vede la stanza est: %v", v)
+	doorClosed := func(p player) bool {
+		e, _ := p.State().Edge(door)
+		return e == proto.EdgeDoorClosed
 	}
+	// I messaggi arrivano in modo asincrono: si controlla lo stato a cui il
+	// client arriva (la precisione messaggio per messaggio la verifica il test
+	// a oracolo del server).
+	eventually(t, "Alice non vede la stanza est", func() bool {
+		return doorClosed(alice) && alice.State().Vis(east) != client.VisVisible
+	})
 	// Il master vede tutti.
 	eventually(t, "il master vede tutti", func() bool { return sees(gm, "t-p1") && sees(gm, "t-p2") })
 
@@ -75,12 +86,8 @@ func TestPlayersInSeparateRoomsSeeEachOtherThroughDoor(t *testing.T) {
 
 	// Richiusa la porta: non si vedono più, ma Alice ricorda la stanza est.
 	ack(t, alice, "Alice chiude", func() { alice.CloseDoor(door) })
-	eventually(t, "Alice non vede più Bob", func() bool { return !sees(alice, "t-p2") })
+	eventually(t, "Alice non vede più Bob e ricorda la stanza est", func() bool {
+		return doorClosed(alice) && !sees(alice, "t-p2") && alice.State().Vis(east) == client.VisExplored
+	})
 	eventually(t, "Bob non vede più Alice", func() bool { return !sees(bob, "t-p1") })
-	if v := alice.State().Vis(east); v != client.VisExplored {
-		t.Errorf("la stanza est per Alice: %v, attesa esplorata", v)
-	}
-	if e, _ := alice.State().Edge(door); e != proto.EdgeDoorClosed {
-		t.Errorf("porta per Alice: %q", e)
-	}
 }

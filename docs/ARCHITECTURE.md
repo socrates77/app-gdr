@@ -211,6 +211,8 @@ gdr/
 | Segreti | `github.com/zalando/go-keyring` | token del bot nel portachiavi di sistema |
 | Ticket firmati | `crypto/ed25519` (stdlib) | firma e verifica dei ticket |
 
+Rilasci: a ogni tag `vX.Y.Z` (Semantic Versioning) una GitHub Action su un runner Linux esegue i controlli (con le librerie X11/OpenGL che servono a compilare Ebitengine su Linux) e costruisce gli eseguibili per macOS e Windows senza cgo: Ebitengine li supporta entrambi tramite `purego`. Le due versioni per Mac (arm64 e x86-64) si uniscono in un eseguibile universale con `internal/tools/makefat`, che scrive lo stesso formato di `lipo -create` usando solo la libreria standard. Poi l'action crea la GitHub Release con le note di `CHANGELOG.md`. Usa solo le action ufficiali `actions/checkout` e `actions/setup-go`, fissate a un commit, e la CLI `gh` del runner. Gli eseguibili non sono firmati: firma e notarizzazione (e il pacchetto `.app` che serve allo schema `gdr://` su macOS) restano da fare.
+
 Schema URI: l'installer registra `gdr://` (registro di Windows, `.desktop` su Linux, `Info.plist` su macOS). Se l'app è già aperta, la seconda istanza passa il link alla prima tramite un socket locale.
 
 ## Sicurezza, rischi e roadmap

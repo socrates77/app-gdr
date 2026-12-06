@@ -6,8 +6,9 @@ avviano in modalità **client** e si collegano direttamente all'host.
 Discord (dalla Fase 3) servirà solo per l'ingresso nella sessione e per la
 voce: lo stato di gioco viaggia sempre sul collegamento diretto host↔client.
 
-> **Stato:** Fase 2 – nebbia completata. Prova a mano, punti aperti e
-> avanzamento in [`docs/PROGRESS.md`](docs/PROGRESS.md); prossima: Fase 3 –
+> **Stato:** versione 0.2.0, Fase 2 – nebbia completata. Prova a mano, punti
+> aperti e avanzamento in [`docs/PROGRESS.md`](docs/PROGRESS.md); modifiche
+> versione per versione in [`CHANGELOG.md`](CHANGELOG.md); prossima: Fase 3 –
 > Discord (vedi [Roadmap](#roadmap)).
 
 ## Principi
@@ -28,6 +29,29 @@ voce: lo stato di gioco viaggia sempre sul collegamento diretto host↔client.
 - Per la UI (Ebitengine): su macOS e Windows nessun requisito aggiuntivo; su
   Linux servono le librerie di sviluppo X11/OpenGL (vedi la
   [guida di Ebitengine](https://ebitengine.org/en/documents/install.html)).
+
+## Scaricare
+
+Ogni versione ha la sua pagina nelle
+[Release](https://github.com/socrates77/app-gdr/releases) del repository, con
+due archivi:
+
+- `gdr-X.Y.Z-macos-universal.zip`: eseguibile per Mac, Intel e Apple Silicon;
+- `gdr-X.Y.Z-windows-amd64.zip`: eseguibile per Windows a 64 bit;
+
+e il file `SHA256SUMS.txt` per verificarli (`shasum -a 256 -c SHA256SUMS.txt`).
+
+Gli eseguibili non sono ancora firmati, quindi il sistema li blocca al primo
+avvio:
+
+- **macOS:** dopo aver estratto l'archivio, `xattr -d com.apple.quarantine gdr`
+  nel Terminale (oppure Impostazioni di Sistema → Privacy e sicurezza → "Apri
+  comunque");
+- **Windows:** nella finestra di SmartScreen, "Ulteriori informazioni" →
+  "Esegui comunque".
+
+Si avviano da terminale con le opzioni descritte sotto (`./gdr --host :7777`,
+`gdr.exe --join ...`).
 
 ## Compilare e provare
 
@@ -52,6 +76,7 @@ go build -o gdr ./cmd/gdr
 | `--name nome` | nome del giocatore; obbligatorio con `--join`, con `--host` è il nome del master (predefinito `Master`) |
 | `--no-ui` | con `--host`: solo server, senza finestra del master |
 | `--log livello` | `debug`, `info` (predefinito), `warn`, `error` |
+| `--version` | stampa la versione ed esce |
 
 Mappa di prova: 20×15 con cinque stanze e porte (chiuse, una aperta, una
 chiusa a chiave); ogni giocatore che entra per la prima volta riceve un token
@@ -93,6 +118,31 @@ go vet ./...
 go test -race ./...
 ```
 
+Versioni: [Semantic Versioning](https://semver.org/lang/it/), modifiche in
+`CHANGELOG.md` secondo [Keep a Changelog](https://keepachangelog.com/it-IT/1.1.0/).
+Ogni passo aggiunge le sue voci sotto `Unreleased`; a fine fase diventano una
+nuova versione, con un tag `vX.Y.Z`. La versione del binario è in
+`cmd/gdr/version.go` (con suffisso `-dev` tra un rilascio e l'altro).
+
+Rilasciare una versione:
+
+1. sul branch di fine fase: in `CHANGELOG.md` la sezione `Unreleased` diventa
+   `## [X.Y.Z] - AAAA-MM-GG`, con una nuova `Unreleased` vuota sopra e i link
+   di confronto aggiornati in fondo; `version.go` passa a `X.Y.Z`;
+2. merge in `main` e pubblicazione, come per ogni passo;
+3. `git tag -a vX.Y.Z -m "X.Y.Z – ..."` sul merge e `git push origin vX.Y.Z`:
+   la GitHub Action `Rilascio` (`.github/workflows/release.yml`), su un
+   runner Linux, esegue i controlli, costruisce gli eseguibili per macOS e
+   Windows (senza cgo, uniti in un eseguibile universale per Mac con
+   `internal/tools/makefat`) e crea la release; se manca la sezione della
+   versione nel changelog, si ferma;
+4. `version.go` passa alla prossima versione con `-dev`.
+
+L'action si può avviare anche a mano su un tag esistente (Actions → Rilascio
+→ Run workflow), per creare o rifare la sua release; per i tag vecchi c'è
+l'opzione di saltare i test (`v0.2.0` ha un test che a volte fallisce,
+corretto dopo).
+
 Convenzioni (dettagli in `CLAUDE.md`): codice di dominio in `internal/`;
 `world`, `fog` e `proto` restano logica pura senza rete, UI o Discord; lo
 stato del `World` lo possiede una sola goroutine; errori con `%w`, log con
@@ -110,7 +160,9 @@ internal/server/    WebSocket, loop che possiede il World, vista per connessione
 internal/client/    connessione, stato locale immutabile, riconnessione con backoff
 internal/ui/        finestra Ebitengine: nebbia, muri, porte, token, strumenti del master
 internal/integration/ test di integrazione host+client su rete in memoria
+internal/tools/     strumenti di sviluppo (makefat: eseguibile universale per Mac)
 docs/               architettura e avanzamento
+.github/            action di rilascio e script per le note dal changelog
 ```
 
 Package previsti nelle fasi successive: `bridge` (Discord), `store`
