@@ -6,8 +6,9 @@ avviano in modalità **client** e si collegano direttamente all'host.
 Discord (dalla Fase 3) servirà solo per l'ingresso nella sessione e per la
 voce: lo stato di gioco viaggia sempre sul collegamento diretto host↔client.
 
-> **Stato:** Fase 2 – nebbia completata. Prova a mano, punti aperti e
-> avanzamento in [`docs/PROGRESS.md`](docs/PROGRESS.md); prossima: Fase 3 –
+> **Stato:** versione 0.2.0, Fase 2 – nebbia completata. Prova a mano, punti
+> aperti e avanzamento in [`docs/PROGRESS.md`](docs/PROGRESS.md); modifiche
+> versione per versione in [`CHANGELOG.md`](CHANGELOG.md); prossima: Fase 3 –
 > Discord (vedi [Roadmap](#roadmap)).
 
 ## Principi
@@ -52,6 +53,7 @@ go build -o gdr ./cmd/gdr
 | `--name nome` | nome del giocatore; obbligatorio con `--join`, con `--host` è il nome del master (predefinito `Master`) |
 | `--no-ui` | con `--host`: solo server, senza finestra del master |
 | `--log livello` | `debug`, `info` (predefinito), `warn`, `error` |
+| `--version` | stampa la versione ed esce |
 
 Mappa di prova: 20×15 con cinque stanze e porte (chiuse, una aperta, una
 chiusa a chiave); ogni giocatore che entra per la prima volta riceve un token
@@ -92,6 +94,12 @@ gofmt -l .                # non deve stampare nulla
 go vet ./...
 go test -race ./...
 ```
+
+Versioni: [Semantic Versioning](https://semver.org/lang/it/), modifiche in
+`CHANGELOG.md` secondo [Keep a Changelog](https://keepachangelog.com/it-IT/1.1.0/).
+Ogni passo aggiunge le sue voci sotto `Unreleased`; a fine fase diventano una
+nuova versione, con un tag `vX.Y.Z`. La versione del binario è in
+`cmd/gdr/version.go` (con suffisso `-dev` tra un rilascio e l'altro).
 
 Convenzioni (dettagli in `CLAUDE.md`): codice di dominio in `internal/`;
 `world`, `fog` e `proto` restano logica pura senza rete, UI o Discord; lo

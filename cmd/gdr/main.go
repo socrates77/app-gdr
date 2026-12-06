@@ -32,6 +32,7 @@ type options struct {
 	name     string
 	noUI     bool
 	logLevel slog.Level
+	version  bool // stampa la versione ed esce
 }
 
 func main() {
@@ -48,6 +49,10 @@ func run(args []string) error {
 	opts, err := parseFlags(args, os.Stderr)
 	if err != nil {
 		return err
+	}
+	if opts.version {
+		fmt.Println("gdr", version)
+		return nil
 	}
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: opts.logLevel}))
 	slog.SetDefault(log)
@@ -71,8 +76,9 @@ func parseFlags(args []string, out io.Writer) (options, error) {
 	fs.StringVar(&opts.name, "name", "", "nome del giocatore (con --host: nome del master)")
 	fs.BoolVar(&opts.noUI, "no-ui", false, "con --host: solo server, senza finestra del master")
 	fs.StringVar(&level, "log", "info", "livello di log: debug, info, warn, error")
+	fs.BoolVar(&opts.version, "version", false, "stampa la versione ed esce")
 	fs.Usage = func() {
-		fmt.Fprintln(out, "Uso:\n  gdr --host :7777 [--name Master] [--no-ui]\n  gdr --join host:porta --name Alice\n\nOpzioni:")
+		fmt.Fprintln(out, "Uso:\n  gdr --host :7777 [--name Master] [--no-ui]\n  gdr --join host:porta --name Alice\n  gdr --version\n\nOpzioni:")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
@@ -83,6 +89,9 @@ func parseFlags(args []string, out io.Writer) (options, error) {
 	}
 	if err := opts.logLevel.UnmarshalText([]byte(level)); err != nil {
 		return options{}, fmt.Errorf("--log: %w", err)
+	}
+	if opts.version {
+		return opts, nil
 	}
 	switch {
 	case opts.host != "" && opts.join != "":
@@ -158,7 +167,7 @@ func runHost(ctx context.Context, opts options, log *slog.Logger) error {
 	}()
 
 	port := ln.Addr().(*net.TCPAddr).Port
-	log.Info("host avviato", "ascolto", ln.Addr().String())
+	log.Info("host avviato", "versione", version, "ascolto", ln.Addr().String())
 	for _, a := range joinAddrs(opts.host, port) {
 		fmt.Fprintf(os.Stderr, "  i giocatori si collegano con: gdr --join %s --name <nome>\n", a)
 	}
@@ -202,7 +211,7 @@ func runJoin(ctx context.Context, opts options, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	log.Info("collegamento all'host", "addr", opts.join, "name", opts.name)
+	log.Info("collegamento all'host", "versione", version, "addr", opts.join, "name", opts.name)
 	clientErr := runClient(ctx, cancel, c)
 	if err := ui.Run(ctx, c, opts.name, "GdR – "+opts.name); err != nil {
 		return err

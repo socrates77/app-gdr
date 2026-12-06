@@ -2,6 +2,7 @@ package main
 
 import (
 	"io"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -86,6 +87,8 @@ func TestParseFlags(t *testing.T) {
 		{"no-ui con join", []string{"--join", "a:1", "--name", "A", "--no-ui"}, true, ""},
 		{"log non valido", []string{"--host", ":1", "--log", "tanto"}, true, ""},
 		{"argomenti in più", []string{"--host", ":1", "extra"}, true, ""},
+		{"versione", []string{"--version"}, false, ""},
+		{"versione con log non valido", []string{"--version", "--log", "tanto"}, true, ""},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -97,6 +100,21 @@ func TestParseFlags(t *testing.T) {
 				t.Errorf("nome = %q, atteso %q", opts.name, tc.wantName)
 			}
 		})
+	}
+}
+
+// La versione segue il Semantic Versioning 2.0.0 (espressione regolare
+// consigliata da semver.org).
+func TestVersionIsSemVer(t *testing.T) {
+	re := regexp.MustCompile(`^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)` +
+		`(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?` +
+		`(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$`)
+	if !re.MatchString(version) {
+		t.Errorf("versione %q non conforme a SemVer", version)
+	}
+	opts, err := parseFlags([]string{"--version"}, io.Discard)
+	if err != nil || !opts.version {
+		t.Errorf("--version: %+v, %v", opts, err)
 	}
 }
 
