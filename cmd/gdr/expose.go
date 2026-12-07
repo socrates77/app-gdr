@@ -101,7 +101,7 @@ func openRouterPort(ctx context.Context, port int, log *slog.Logger) (*netutil.P
 }
 
 // printJoinInfo scrive come far entrare i giocatori.
-func printJoinInfo(w io.Writer, devNames bool, fp string, addrs []string) {
+func printJoinInfo(w io.Writer, devNames, devInv bool, fp string, addrs []string) {
 	if devNames {
 		for _, a := range addrs {
 			fmt.Fprintf(w, "  i giocatori si collegano con: gdr --join %s --fp %s --name <nome>\n", a, fp)
@@ -109,5 +109,8 @@ func printJoinInfo(w io.Writer, devNames bool, fp string, addrs []string) {
 		return
 	}
 	fmt.Fprintf(w, "  indirizzi per gli inviti: %v\n", addrs)
-	fmt.Fprintln(w, "  i giocatori entrano con un invito; per le prove senza Discord avvia l'host con --dev-name-join")
+	if devInv {
+		return
+	}
+	fmt.Fprintln(w, "  i giocatori entrano con un invito; per le prove senza Discord avvia l'host con --dev-invites (link dal terminale) o --dev-name-join")
 }

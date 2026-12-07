@@ -22,6 +22,7 @@ import (
 	"syscall"
 	"time"
 
+	"gdr/internal/bridge"
 	"gdr/internal/client"
 	"gdr/internal/netutil"
 	"gdr/internal/server"
@@ -39,6 +40,7 @@ type options struct {
 	noUPnP   bool   // non aprire la porta sul router
 	public   string // indirizzo pubblico indicato a mano (port forwarding), es. gioco.example:7777
 	devNames bool   // l'host ammette i giocatori col solo nome (sviluppo)
+	devInv   bool   // l'host crea inviti per i nomi scritti nel terminale (sviluppo)
 	logLevel slog.Level
 	version  bool // stampa la versione ed esce
 
@@ -106,6 +108,7 @@ func parseFlags(args []string, out io.Writer) (options, error) {
 	fs.StringVar(&opts.fp, "fp", "", "con --join: `impronta` del certificato dell'host, stampata all'avvio dell'host")
 	fs.StringVar(&opts.name, "name", "", "nome del giocatore (con --host: nome del master)")
 	fs.BoolVar(&opts.devNames, "dev-name-join", false, "con --host: ammette i giocatori col solo nome, senza invito (solo per sviluppo e prove in LAN: chiunque raggiunga l'host può prendere il posto di un altro)")
+	fs.BoolVar(&opts.devInv, "dev-invites", false, "con --host: scrivi nel terminale il nome di un giocatore e ricevi il suo link d'invito (prove senza Discord)")
 	fs.BoolVar(&opts.noUPnP, "no-upnp", false, "con --host: non aprire la porta sul router con UPnP")
 	fs.StringVar(&opts.public, "public", "", "con --host: `host:porta` pubblico da mettere negli inviti, se hai aperto la porta a mano sul router (anche un nome DNS)")
 	fs.BoolVar(&opts.noUI, "no-ui", false, "con --host: solo server, senza finestra del master")
@@ -136,7 +139,8 @@ func parseFlags(args []string, out io.Writer) (options, error) {
 			return options{}, err
 		}
 		if opts.host != "" || opts.join != "" || opts.name != "" || opts.fp != "" ||
-			opts.noUI || opts.devNames || opts.register || opts.unregister {
+			opts.noUI || opts.devNames || opts.devInv || opts.noUPnP || opts.public != "" ||
+			opts.register || opts.unregister {
 			return options{}, errors.New("con un link gdr:// si può usare solo --log")
 		}
 		opts.link = &l
@@ -168,8 +172,8 @@ func parseFlags(args []string, out io.Writer) (options, error) {
 		return options{}, errors.New("--fp vale solo con --join")
 	case opts.join != "" && (opts.noUPnP || opts.public != ""):
 		return options{}, errors.New("--no-upnp e --public valgono solo con --host")
-	case opts.join != "" && opts.devNames:
-		return options{}, errors.New("--dev-name-join vale solo con --host")
+	case opts.join != "" && (opts.devNames || opts.devInv):
+		return options{}, errors.New("--dev-name-join e --dev-invites valgono solo con --host")
 	case opts.join != "" && opts.noUI:
 		return options{}, errors.New("--no-ui vale solo con --host")
 	}
@@ -267,13 +271,30 @@ func runHost(ctx context.Context, opts options, log *slog.Logger) error {
 	go func() {
 		defer close(exposeDone)
 		exposeHost(ctx, opts, port, &addrs, func(a []string) {
-			printJoinInfo(os.Stderr, opts.devNames, cert.Fingerprint, a)
+			printJoinInfo(os.Stderr, opts.devNames, opts.devInv, cert.Fingerprint, a)
 		}, log)
 	}()
 	defer func() {
 		cancel()
 		<-exposeDone // la porta sul router si richiude prima di uscire
 	}()
+
+	// Inviti: per ora solo dal terminale; il bot Discord arriva dopo.
+	if opts.devInv {
+		bridgeDone := make(chan struct{})
+		go func() {
+			defer close(bridgeDone)
+			b := bridge.NewConsole(os.Stdin, os.Stderr)
+			cfg := bridge.SessionConfig{Title: "GdR"}
+			if err := bridge.Run(ctx, b, cfg, inviteFunc(srv, cert.Fingerprint, &addrs), log); err != nil {
+				log.Error("inviti", "err", err)
+			}
+		}()
+		defer func() {
+			cancel()
+			<-bridgeDone
+		}()
+	}
 
 	if opts.noUI {
 		select {

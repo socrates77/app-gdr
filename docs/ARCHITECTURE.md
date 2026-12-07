@@ -67,10 +67,11 @@ L'app non tocca mai l'audio: con l'opzione A la voce resta nel client Discord, g
 ```go
 type Bridge interface {
     CreateSession(ctx context.Context, cfg SessionConfig) (Session, error)
-    Invites() <-chan JoinRequest // giocatore Discord verificato che chiede di entrare
-    SendTicket(req JoinRequest, link string) error
+    Invites() <-chan JoinRequest // giocatore Discord verificato e ammesso che chiede di entrare
+    SendTicket(ctx context.Context, req JoinRequest, link string) error
+    Refuse(ctx context.Context, req JoinRequest, reason string) error // ora non può entrare
     VoiceChannel(s Session) (string, error)
-    Close(s Session) error
+    Close(ctx context.Context, s Session) error
 }
 ```
 
@@ -167,7 +168,8 @@ Lo stato condiviso ha un numero di versione: se un client perde messaggi, chiede
   - a fine sessione chiude la porta;
   - se l'indirizzo esterno del router non è pubblico (doppio NAT, CGNAT), richiude subito la porta e lo scrive nel log.
 
-  UPnP si disattiva con `--no-upnp`. NAT-PMP non c'è: `goupnp` fa solo UPnP e servirebbe un'altra libreria. Lo valuteremo se qualche router lo richiede. Gli indirizzi correnti sono in `hostAddrs`, leggibile da altre goroutine: li userà il passo successivo per comporre i link.
+  UPnP si disattiva con `--no-upnp`. NAT-PMP non c'è: `goupnp` fa solo UPnP e servirebbe un'altra libreria. Lo valuteremo se qualche router lo richiede. Gli indirizzi correnti sono in `hostAddrs`, leggibile da altre goroutine.
+- **Bridge e inviti (implementati).** L'interfaccia `Bridge` è in `internal/bridge`, come sopra; rispetto alla prima stesura `SendTicket` e `Close` ricevono un `context.Context` ed è stato aggiunto `Refuse`, per dire al giocatore che ora non può entrare. L'ammissione dei giocatori sconosciuti (Approva/Rifiuta e lista salvata) sta dentro l'implementazione: `Invites` consegna solo chi può entrare. `bridge.Run` apre la sessione e serve le richieste una alla volta: per ognuna crea un link con gli indirizzi correnti (`hostAddrs`), l'impronta e un ticket nuovo legato all'ID utente, e lo manda con `SendTicket`. Se l'host non ha ancora indirizzi risponde con `Refuse` e un motivo leggibile; il link non va mai nei log. All'uscita chiude la sessione. Per le prove senza Discord c'è `bridge.Console`, attiva con `--dev-invites` sull'host: legge un nome per riga dal terminale e stampa il link. L'ID utente è derivato dal nome (`console-…`, mai numerico come un ID Discord), così lo stesso nome ritrova il proprio giocatore.
 - **Token del bot.** Il comando `gdr --discord-setup` chiede il token da terminale senza mostrarlo (`golang.org/x/term`) e lo salva nel portachiavi di sistema (`go-keyring`).
 
 ## Modello mappa e nebbia di guerra
