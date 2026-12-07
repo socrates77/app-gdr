@@ -72,14 +72,22 @@ go build -o gdr ./cmd/gdr
 
 ```sh
 # Master: avvia server e UI GM sulla porta 7777 (tutte le interfacce).
-# Finché non c'è il bot Discord, per far entrare i giocatori serve
-# --dev-name-join; all'avvio l'host stampa il comando completo da copiare,
-# con indirizzi LAN e impronta del certificato.
-./gdr --host :7777 --dev-name-join
+# Finché non c'è il bot Discord, gli inviti si creano dal terminale: scrivi
+# il nome di un giocatore e premi Invio, l'host stampa il suo link.
+./gdr --host :7777 --dev-invites
 
-# Giocatori, sulla stessa rete (l'impronta cambia a ogni avvio dell'host)
+# Giocatore: apre il link ricevuto (o ci clicca, se lo schema è registrato)
+./gdr "gdr://join?addr=…&fp=…&ticket=…"
+```
+
+Il link vale 10 minuti e una volta sola; per rientrare dopo una
+disconnessione basta la finestra già aperta, che usa il token di sessione.
+In alternativa, solo per le prove in LAN, `--dev-name-join` fa entrare col
+nome:
+
+```sh
+./gdr --host :7777 --dev-name-join
 ./gdr --join 192.168.1.10:7777 --fp <impronta> --name Alice
-./gdr --join 192.168.1.10:7777 --fp <impronta> --name Bob
 ```
 
 | Opzione | Significato |
@@ -91,6 +99,7 @@ go build -o gdr ./cmd/gdr
 | `--no-ui` | con `--host`: solo server, senza finestra del master |
 | `--public host:porta` | con `--host`: indirizzo pubblico da mettere negli inviti, se hai aperto la porta a mano sul router (va bene anche un nome DNS) |
 | `--no-upnp` | con `--host`: non aprire la porta sul router con UPnP |
+| `--dev-invites` | con `--host`: crea un link d'invito per ogni nome scritto nel terminale. Per le prove senza Discord: chi ha il link entra |
 | `--dev-name-join` | con `--host`: ammette i giocatori col solo nome, senza invito. Solo per sviluppo e prove: chiunque raggiunga l'host può entrare al posto di un altro |
 | `--log livello` | `debug`, `info` (predefinito), `warn`, `error` |
 | `--version` | stampa la versione ed esce |

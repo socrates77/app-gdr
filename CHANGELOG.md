@@ -42,6 +42,11 @@ della roadmap porta una nuova versione minor.
   partita è aperta e la richiude all'uscita; disattivabile con `--no-upnp`.
 - Indirizzi per gli inviti: IPv6 globali, indirizzo pubblico (da UPnP o
   indicato con `--public host:porta`) e indirizzi della rete locale.
+- Interfaccia `Bridge` per il servizio che fa entrare i giocatori (il bot
+  Discord, in arrivo): a ogni richiesta l'host risponde con un link
+  d'invito con gli indirizzi correnti, l'impronta e un ticket nuovo.
+- Opzione `--dev-invites` per l'host: scrivendo nel terminale il nome di un
+  giocatore si ottiene il suo link d'invito, per le prove senza Discord.
 - Una seconda finestra dello stesso giocatore (nuovo invito o rientro)
   subentra alla prima, che si chiude; anche il rientro dopo una caduta di
   rete non deve più aspettare che l'host chiuda la connessione vecchia.
