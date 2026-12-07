@@ -105,17 +105,23 @@ Per cambiare token o canale basta rilanciare `--discord-setup`.
 1. Il master avvia `./gdr --host :7777`. Il bot pubblica nel canale
    "Sessione aperta" con il bottone **Unisciti** e crea il canale vocale.
 2. Un giocatore preme **Unisciti**.
-   - **Se è già stato approvato**, riceve un messaggio visibile solo a lui
-     con il link `gdr://…` e il link al canale vocale.
+   - **Se è già stato approvato**, riceve un messaggio visibile solo a
+     lui con il link `gdr://…` da copiare e il link al canale vocale.
    - **Se è nuovo**, il bot scrive nel canale "X chiede di entrare" con i
      bottoni **Approva** e **Rifiuta**, che funzionano solo per il master.
      Dopo l'approvazione il giocatore preme di nuovo **Unisciti**.
 
    Chi è approvato resta nella lista anche nelle sessioni successive.
-3. Il giocatore apre il link. Se ha registrato lo schema con
-   `gdr --register-scheme` basta un clic; su Mac per ora va aperto da
-   Terminale, con `./gdr "gdr://…"`. Il link vale 10 minuti e una volta
-   sola: per un link nuovo basta premere di nuovo **Unisciti**.
+3. Il giocatore copia il link e lo apre. Discord rende cliccabili solo i
+   link `http` e `https`, quindi un clic non basta:
+   - **Windows:** Win+R, incolla il link e premi Invio (dopo aver lanciato
+     una volta `gdr --register-scheme`);
+   - **Linux:** `xdg-open "gdr://…"` (dopo `gdr --register-scheme`);
+   - **macOS:** dal Terminale, `./gdr "gdr://…"`.
+
+   Il link vale 10 minuti e una volta sola: per averne uno nuovo basta
+   premere di nuovo **Unisciti**, dopo una decina di secondi. Chi ha il
+   link entra al posto del giocatore, quindi non va condiviso.
 4. Quando il master chiude l'app, il bot cancella il canale vocale e il
    bottone smette di funzionare.
 
@@ -126,6 +132,8 @@ Per cambiare token o canale basta rilanciare `--discord-setup`.
 - **"Missing Access" o "Missing Permissions"**: il bot non vede il canale o
   non può creare canali. Controlla i permessi del passo 3 sul canale e
   sulla sua categoria.
+- **All'avvio l'host scrive "bot Discord non configurato"**: manca
+  `discord.json` o il token nel portachiavi; lancia `--discord-setup`.
 - **Il bottone dà "Interazione non riuscita"**: l'app del master non è
   aperta, oppure il messaggio è di una sessione vecchia.
 - **Revocare tutto**: nel Developer Portal premi **Reset Token**; il
