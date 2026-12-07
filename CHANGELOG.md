@@ -23,11 +23,26 @@ della roadmap porta una nuova versione minor.
   a mano su un tag già esistente, con l'opzione di saltare i test.
 - `internal/tools/makefat`: unisce gli eseguibili per Mac delle due
   architetture in uno universale (come `lipo`, ma anche su Linux).
+- Connessione cifrata: l'host genera a ogni avvio un certificato di sessione
+  e accetta solo WebSocket su TLS 1.3; all'avvio stampa l'impronta del
+  certificato insieme al comando da dare ai giocatori.
+- Opzione `--fp` per `--join`: l'impronta del certificato dell'host.
+
+### Changed
+
+- `--join` richiede `--fp`. Anche la finestra del master si collega al
+  proprio server su TLS.
 
 ### Fixed
 
 - Test di integrazione sulla nebbia che a volte falliva: controllava lo stato
   del client prima che arrivassero tutti i messaggi.
+
+### Security
+
+- Pinning del certificato: il client accetta solo l'host con l'impronta
+  attesa e smette di riprovare se il certificato è diverso. Nessuno sulla
+  rete può leggere o alterare il traffico di gioco, né fingersi l'host.
 
 ## [0.2.0] - 2026-11-30
 

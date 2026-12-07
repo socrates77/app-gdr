@@ -139,6 +139,14 @@ Lo stato condiviso ha un numero di versione: se un client perde messaggi, chiede
 - **Chunk.** I chunk da 16×16 sono per ora solo l'unità con cui `RevealChunks` raggruppa il terreno appena scoperto (caselle, caselle bloccate, bordi); le immagini di sfondo per chunk sono rimandate alla Fase 4. `RevealChunks` porta anche i bordi visibili che cambiano (una porta aperta o chiusa) e, in `Cleared`, quelli spariti o dimenticati.
 - **Risposte che non rivelano.** Un giocatore muove solo verso caselle che ha esplorato e agisce solo su porte che conosce; muovere un token altrui o inesistente dà lo stesso rifiuto; una destinazione occupata da un token che non vede dà un generico "movimento non possibile". Il percorso è però calcolato sulla mappa vera (vedi `docs/PROGRESS.md`).
 
+**Fase 3 (in corso).** Decisioni prese all'avvio della fase:
+
+- **TLS con pinning (implementato).** A ogni avvio l'host genera in `internal/netutil` una chiave ECDSA P-256 e un certificato autofirmato valido 30 giorni, e serve il WebSocket solo su TLS 1.3 (`wss://…/ws`). L'impronta `fp` è lo SHA-256 del certificato in forma DER, scritto in base64url senza padding (43 caratteri). Il client salta la verifica di catena e nome e accetta solo quell'impronta, confrontata in tempo costante a ogni handshake. Un'impronta diversa è un errore definitivo (`netutil.ErrPinMismatch`): il client non riprova. L'impronta non è un segreto e può comparire nei log. Anche la UI del master si collega in `wss://` sul loopback. Gli URL `ws://` in chiaro restano solo per i test dei package `server` e `client`. Fino all'arrivo dei link `gdr://`, il giocatore la passa a mano con `--join … --fp …`.
+- **Ingresso senza Discord.** L'ingresso col solo nome resta disponibile solo dietro un'opzione esplicita per lo sviluppo; il percorso normale è con ticket o token di sessione.
+- **Ammissione dei giocatori.** Al primo **Unisciti** di un utente sconosciuto, il bot scrive nel canale "X chiede di entrare" con i bottoni Approva e Rifiuta, che solo il master può usare. Chi viene approvato resta nella lista dei giocatori per le sessioni successive.
+- **Schema `gdr://` su macOS rimandato alla Fase 4.** Su Mac il link arriva come evento Cocoa e serve un pacchetto `.app` firmato. In Fase 3 lo schema si registra su Windows e Linux; su Mac si usa `gdr "gdr://…"` da terminale.
+- **Token del bot.** Il comando `gdr --discord-setup` chiede il token da terminale senza mostrarlo (`golang.org/x/term`) e lo salva nel portachiavi di sistema (`go-keyring`).
+
 ## Modello mappa e nebbia di guerra
 
 La nebbia si calcola solo sull'host e filtra ciò che viene spedito: il client non riceve mai la mappa completa, quindi non può svelarla.
@@ -209,11 +217,12 @@ gdr/
 | UPnP / NAT-PMP | `github.com/huin/goupnp` | apertura porta automatica |
 | Persistenza | `modernc.org/sqlite` | SQLite in Go puro, niente cgo |
 | Segreti | `github.com/zalando/go-keyring` | token del bot nel portachiavi di sistema |
+| Terminale | `golang.org/x/term` | lettura del token del bot senza mostrarlo |
 | Ticket firmati | `crypto/ed25519` (stdlib) | firma e verifica dei ticket |
 
 Rilasci: a ogni tag `vX.Y.Z` (Semantic Versioning) una GitHub Action su un runner Linux esegue i controlli (con le librerie X11/OpenGL che servono a compilare Ebitengine su Linux) e costruisce gli eseguibili per macOS e Windows senza cgo: Ebitengine li supporta entrambi tramite `purego`. Le due versioni per Mac (arm64 e x86-64) si uniscono in un eseguibile universale con `internal/tools/makefat`, che scrive lo stesso formato di `lipo -create` usando solo la libreria standard. Poi l'action crea la GitHub Release con le note di `CHANGELOG.md`. Usa solo le action ufficiali `actions/checkout` e `actions/setup-go`, fissate a un commit, e la CLI `gh` del runner. Gli eseguibili non sono firmati: firma e notarizzazione (e il pacchetto `.app` che serve allo schema `gdr://` su macOS) restano da fare.
 
-Schema URI: l'installer registra `gdr://` (registro di Windows, `.desktop` su Linux, `Info.plist` su macOS). Se l'app è già aperta, la seconda istanza passa il link alla prima tramite un socket locale.
+Schema URI: l'installer registra `gdr://` (registro di Windows, `.desktop` su Linux, `Info.plist` su macOS; su macOS dalla Fase 4, insieme al pacchetto `.app` firmato). Se l'app è già aperta, la seconda istanza passa il link alla prima tramite un socket locale.
 
 ## Sicurezza, rischi e roadmap
 

@@ -68,6 +68,9 @@ func TestDemoRooms(t *testing.T) {
 	}
 }
 
+// testFP è un'impronta ben formata (SHA-256 in base64url).
+const testFP = "47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU"
+
 func TestParseFlags(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -78,13 +81,16 @@ func TestParseFlags(t *testing.T) {
 		{"host", []string{"--host", ":7777"}, false, defaultGMName},
 		{"host con nome", []string{"--host", ":7777", "--name", "Ale"}, false, "Ale"},
 		{"host senza ui", []string{"--host", "127.0.0.1:0", "--no-ui"}, false, defaultGMName},
-		{"join", []string{"--join", "192.168.1.10:7777", "--name", "Alice"}, false, "Alice"},
+		{"join", []string{"--join", "192.168.1.10:7777", "--fp", testFP, "--name", "Alice"}, false, "Alice"},
+		{"join senza impronta", []string{"--join", "192.168.1.10:7777", "--name", "Alice"}, true, ""},
+		{"join con impronta malformata", []string{"--join", "192.168.1.10:7777", "--fp", "abc", "--name", "Alice"}, true, ""},
+		{"host con impronta", []string{"--host", ":7777", "--fp", testFP}, true, ""},
 		{"nessuna modalità", nil, true, ""},
 		{"entrambe", []string{"--host", ":7777", "--join", "a:1", "--name", "x"}, true, ""},
-		{"join senza nome", []string{"--join", "192.168.1.10:7777"}, true, ""},
-		{"join senza porta", []string{"--join", "192.168.1.10", "--name", "A"}, true, ""},
+		{"join senza nome", []string{"--join", "192.168.1.10:7777", "--fp", testFP}, true, ""},
+		{"join senza porta", []string{"--join", "192.168.1.10", "--fp", testFP, "--name", "A"}, true, ""},
 		{"host senza porta", []string{"--host", "7777"}, true, ""},
-		{"no-ui con join", []string{"--join", "a:1", "--name", "A", "--no-ui"}, true, ""},
+		{"no-ui con join", []string{"--join", "a:1", "--fp", testFP, "--name", "A", "--no-ui"}, true, ""},
 		{"log non valido", []string{"--host", ":1", "--log", "tanto"}, true, ""},
 		{"argomenti in più", []string{"--host", ":1", "extra"}, true, ""},
 		{"versione", []string{"--version"}, false, ""},

@@ -1,11 +1,12 @@
 // Comando gdr: unico binario, con modalità --host e --join.
 //
-//	gdr --host :7777                       server + UI del master
-//	gdr --join 192.168.1.10:7777 --name Alice
+//	gdr --host :7777                                   server + UI del master
+//	gdr --join 192.168.1.10:7777 --fp <impronta> --name Alice
 package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"flag"
 	"fmt"
@@ -20,6 +21,7 @@ import (
 	"time"
 
 	"gdr/internal/client"
+	"gdr/internal/netutil"
 	"gdr/internal/server"
 	"gdr/internal/ui"
 )
@@ -29,6 +31,7 @@ const defaultGMName = "Master"
 type options struct {
 	host     string // indirizzo di ascolto, es. ":7777"
 	join     string // indirizzo dell'host, es. "192.168.1.10:7777"
+	fp       string // impronta del certificato dell'host (pinning)
 	name     string
 	noUI     bool
 	logLevel slog.Level
@@ -73,12 +76,13 @@ func parseFlags(args []string, out io.Writer) (options, error) {
 	fs.SetOutput(out)
 	fs.StringVar(&opts.host, "host", "", "avvia l'host in ascolto su `indirizzo` (es. :7777)")
 	fs.StringVar(&opts.join, "join", "", "collegati all'host `host:porta` (es. 192.168.1.10:7777)")
+	fs.StringVar(&opts.fp, "fp", "", "con --join: `impronta` del certificato dell'host, stampata all'avvio dell'host")
 	fs.StringVar(&opts.name, "name", "", "nome del giocatore (con --host: nome del master)")
 	fs.BoolVar(&opts.noUI, "no-ui", false, "con --host: solo server, senza finestra del master")
 	fs.StringVar(&level, "log", "info", "livello di log: debug, info, warn, error")
 	fs.BoolVar(&opts.version, "version", false, "stampa la versione ed esce")
 	fs.Usage = func() {
-		fmt.Fprintln(out, "Uso:\n  gdr --host :7777 [--name Master] [--no-ui]\n  gdr --join host:porta --name Alice\n  gdr --version\n\nOpzioni:")
+		fmt.Fprintln(out, "Uso:\n  gdr --host :7777 [--name Master] [--no-ui]\n  gdr --join host:porta --fp impronta --name Alice\n  gdr --version\n\nOpzioni:")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
@@ -101,6 +105,10 @@ func parseFlags(args []string, out io.Writer) (options, error) {
 		return options{}, errors.New("serve --host o --join")
 	case opts.join != "" && strings.TrimSpace(opts.name) == "":
 		return options{}, errors.New("con --join serve --name")
+	case opts.join != "" && opts.fp == "":
+		return options{}, errors.New("con --join serve --fp (l'impronta che l'host stampa all'avvio)")
+	case opts.host != "" && opts.fp != "":
+		return options{}, errors.New("--fp vale solo con --join")
 	case opts.join != "" && opts.noUI:
 		return options{}, errors.New("--no-ui vale solo con --host")
 	}
@@ -115,6 +123,9 @@ func parseFlags(args []string, out io.Writer) (options, error) {
 	if opts.join != "" {
 		if _, err := client.URLFromAddr(opts.join); err != nil {
 			return options{}, fmt.Errorf("--join: %w", err)
+		}
+		if _, err := netutil.ParseFingerprint(opts.fp); err != nil {
+			return options{}, fmt.Errorf("--fp: %w", err)
 		}
 	}
 	return opts, nil
@@ -137,11 +148,19 @@ func runHost(ctx context.Context, opts options, log *slog.Logger) error {
 		return err
 	}
 
+	// Certificato di sessione: nuovo a ogni avvio, i giocatori ne
+	// verificano l'impronta.
+	cert, err := netutil.NewSessionCert(time.Now())
+	if err != nil {
+		return err
+	}
+
 	var lc net.ListenConfig
-	ln, err := lc.Listen(ctx, "tcp", opts.host)
+	tcp, err := lc.Listen(ctx, "tcp", opts.host)
 	if err != nil {
 		return fmt.Errorf("ascolto su %s: %w", opts.host, err)
 	}
+	ln := tls.NewListener(tcp, cert.ServerConfig())
 	mux := http.NewServeMux()
 	mux.Handle("/ws", srv)
 	hs := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
@@ -166,10 +185,12 @@ func runHost(ctx context.Context, opts options, log *slog.Logger) error {
 		<-runDone
 	}()
 
-	port := ln.Addr().(*net.TCPAddr).Port
-	log.Info("host avviato", "versione", version, "ascolto", ln.Addr().String())
+	port := tcp.Addr().(*net.TCPAddr).Port
+	// L'impronta non è un segreto (identifica il certificato, non dà
+	// accesso): si può scrivere nel log e mandare ai giocatori.
+	log.Info("host avviato", "versione", version, "ascolto", tcp.Addr().String(), "impronta", cert.Fingerprint)
 	for _, a := range joinAddrs(opts.host, port) {
-		fmt.Fprintf(os.Stderr, "  i giocatori si collegano con: gdr --join %s --name <nome>\n", a)
+		fmt.Fprintf(os.Stderr, "  i giocatori si collegano con: gdr --join %s --fp %s --name <nome>\n", a, cert.Fingerprint)
 	}
 
 	if opts.noUI {
@@ -182,8 +203,11 @@ func runHost(ctx context.Context, opts options, log *slog.Logger) error {
 	}
 
 	// La UI del master è un client come gli altri: passa dalla rete locale.
-	url := fmt.Sprintf("ws://%s/ws", net.JoinHostPort(localDialHost(opts.host), fmt.Sprint(port)))
-	gm, err := client.New(client.Config{URL: url, Name: opts.name, GMKey: gmKey, Logger: log})
+	url, err := client.URLFromAddr(net.JoinHostPort(localDialHost(opts.host), fmt.Sprint(port)))
+	if err != nil {
+		return err
+	}
+	gm, err := client.New(client.Config{URL: url, Fingerprint: cert.Fingerprint, Name: opts.name, GMKey: gmKey, Logger: log})
 	if err != nil {
 		return err
 	}
@@ -207,7 +231,7 @@ func runJoin(ctx context.Context, opts options, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	c, err := client.New(client.Config{URL: url, Name: opts.name, Logger: log})
+	c, err := client.New(client.Config{URL: url, Fingerprint: opts.fp, Name: opts.name, Logger: log})
 	if err != nil {
 		return err
 	}

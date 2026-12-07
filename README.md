@@ -61,18 +61,20 @@ go build -o gdr ./cmd/gdr
 
 ```sh
 # Master: avvia server e UI GM sulla porta 7777 (tutte le interfacce).
-# All'avvio stampa gli indirizzi LAN da comunicare ai giocatori.
+# All'avvio stampa gli indirizzi LAN e l'impronta del certificato da
+# comunicare ai giocatori (il comando completo da copiare).
 ./gdr --host :7777
 
-# Giocatori, sulla stessa rete
-./gdr --join 192.168.1.10:7777 --name Alice
-./gdr --join 192.168.1.10:7777 --name Bob
+# Giocatori, sulla stessa rete (l'impronta cambia a ogni avvio dell'host)
+./gdr --join 192.168.1.10:7777 --fp <impronta> --name Alice
+./gdr --join 192.168.1.10:7777 --fp <impronta> --name Bob
 ```
 
 | Opzione | Significato |
 | --- | --- |
 | `--host indirizzo` | avvia l'host in ascolto (es. `:7777`, `127.0.0.1:7777`) |
 | `--join host:porta` | collegati a un host |
+| `--fp impronta` | impronta del certificato dell'host, obbligatoria con `--join`: il client accetta solo quell'host |
 | `--name nome` | nome del giocatore; obbligatorio con `--join`, con `--host` è il nome del master (predefinito `Master`) |
 | `--no-ui` | con `--host`: solo server, senza finestra del master |
 | `--log livello` | `debug`, `info` (predefinito), `warn`, `error` |
@@ -159,6 +161,7 @@ internal/proto/     busta JSON e messaggi host↔client
 internal/server/    WebSocket, loop che possiede il World, vista per connessione, filtro
 internal/client/    connessione, stato locale immutabile, riconnessione con backoff
 internal/ui/        finestra Ebitengine: nebbia, muri, porte, token, strumenti del master
+internal/netutil/   certificato TLS di sessione e pinning dell'impronta
 internal/integration/ test di integrazione host+client su rete in memoria
 internal/tools/     strumenti di sviluppo (makefat: eseguibile universale per Mac)
 docs/               architettura e avanzamento
@@ -166,11 +169,12 @@ docs/               architettura e avanzamento
 ```
 
 Package previsti nelle fasi successive: `bridge` (Discord), `store`
-(salvataggi), `netutil` (UPnP, certificati).
+(salvataggi); `netutil` si allargherà a UPnP e indirizzi candidati.
 
 ## Protocollo
 
-WebSocket in chiaro, messaggi JSON in una busta `{"type", "seq", "payload"}`.
+WebSocket su TLS 1.3 (`wss://host:porta/ws`) con certificato autofirmato di
+sessione: il client verifica solo l'impronta SHA-256 (pinning). Messaggi JSON in una busta `{"type", "seq", "payload"}`.
 `seq` è il contatore di chi invia; `Ack` e `Reject` rimandano con `ref` al
 `seq` dell'intent.
 
