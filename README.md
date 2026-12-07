@@ -89,6 +89,8 @@ go build -o gdr ./cmd/gdr
 | `--fp impronta` | impronta del certificato dell'host, obbligatoria con `--join`: il client accetta solo quell'host |
 | `--name nome` | nome del giocatore; obbligatorio con `--join`, con `--host` è il nome del master (predefinito `Master`) |
 | `--no-ui` | con `--host`: solo server, senza finestra del master |
+| `--public host:porta` | con `--host`: indirizzo pubblico da mettere negli inviti, se hai aperto la porta a mano sul router (va bene anche un nome DNS) |
+| `--no-upnp` | con `--host`: non aprire la porta sul router con UPnP |
 | `--dev-name-join` | con `--host`: ammette i giocatori col solo nome, senza invito. Solo per sviluppo e prove: chiunque raggiunga l'host può entrare al posto di un altro |
 | `--log livello` | `debug`, `info` (predefinito), `warn`, `error` |
 | `--version` | stampa la versione ed esce |

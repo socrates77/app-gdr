@@ -36,7 +36,9 @@ type options struct {
 	fp       string // impronta del certificato dell'host (pinning)
 	name     string
 	noUI     bool
-	devNames bool // l'host ammette i giocatori col solo nome (sviluppo)
+	noUPnP   bool   // non aprire la porta sul router
+	public   string // indirizzo pubblico indicato a mano (port forwarding), es. gioco.example:7777
+	devNames bool   // l'host ammette i giocatori col solo nome (sviluppo)
 	logLevel slog.Level
 	version  bool // stampa la versione ed esce
 
@@ -104,13 +106,15 @@ func parseFlags(args []string, out io.Writer) (options, error) {
 	fs.StringVar(&opts.fp, "fp", "", "con --join: `impronta` del certificato dell'host, stampata all'avvio dell'host")
 	fs.StringVar(&opts.name, "name", "", "nome del giocatore (con --host: nome del master)")
 	fs.BoolVar(&opts.devNames, "dev-name-join", false, "con --host: ammette i giocatori col solo nome, senza invito (solo per sviluppo e prove in LAN: chiunque raggiunga l'host può prendere il posto di un altro)")
+	fs.BoolVar(&opts.noUPnP, "no-upnp", false, "con --host: non aprire la porta sul router con UPnP")
+	fs.StringVar(&opts.public, "public", "", "con --host: `host:porta` pubblico da mettere negli inviti, se hai aperto la porta a mano sul router (anche un nome DNS)")
 	fs.BoolVar(&opts.noUI, "no-ui", false, "con --host: solo server, senza finestra del master")
 	fs.StringVar(&level, "log", "info", "livello di log: debug, info, warn, error")
 	fs.BoolVar(&opts.version, "version", false, "stampa la versione ed esce")
 	fs.BoolVar(&opts.register, "register-scheme", false, "associa i link gdr:// a questo eseguibile (Windows, Linux) ed esce")
 	fs.BoolVar(&opts.unregister, "unregister-scheme", false, "toglie l'associazione dei link gdr:// ed esce")
 	fs.Usage = func() {
-		fmt.Fprintln(out, "Uso:\n  gdr --host :7777 [--name Master] [--no-ui] [--dev-name-join]\n  gdr \"gdr://join?…\"   (invito ricevuto da Discord)\n  gdr --join host:porta --fp impronta --name Alice\n  gdr --register-scheme | --unregister-scheme\n  gdr --version\n\nOpzioni:")
+		fmt.Fprintln(out, "Uso:\n  gdr --host :7777 [--name Master] [--no-ui] [--public host:porta] [--no-upnp] [--dev-name-join]\n  gdr \"gdr://join?…\"   (invito ricevuto da Discord)\n  gdr --join host:porta --fp impronta --name Alice\n  gdr --register-scheme | --unregister-scheme\n  gdr --version\n\nOpzioni:")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
@@ -162,6 +166,8 @@ func parseFlags(args []string, out io.Writer) (options, error) {
 		return options{}, errors.New("con --join serve --fp (l'impronta che l'host stampa all'avvio)")
 	case opts.host != "" && opts.fp != "":
 		return options{}, errors.New("--fp vale solo con --join")
+	case opts.join != "" && (opts.noUPnP || opts.public != ""):
+		return options{}, errors.New("--no-upnp e --public valgono solo con --host")
 	case opts.join != "" && opts.devNames:
 		return options{}, errors.New("--dev-name-join vale solo con --host")
 	case opts.join != "" && opts.noUI:
@@ -173,6 +179,12 @@ func parseFlags(args []string, out io.Writer) (options, error) {
 	if opts.host != "" {
 		if _, _, err := net.SplitHostPort(opts.host); err != nil {
 			return options{}, fmt.Errorf("--host %q: %w", opts.host, err)
+		}
+	}
+	if opts.public != "" {
+		h, p, err := net.SplitHostPort(opts.public)
+		if err != nil || h == "" || p == "" {
+			return options{}, fmt.Errorf("--public %q: atteso host:porta", opts.public)
 		}
 	}
 	if opts.join != "" {
@@ -247,12 +259,21 @@ func runHost(ctx context.Context, opts options, log *slog.Logger) error {
 	log.Info("host avviato", "versione", version, "ascolto", tcp.Addr().String(), "impronta", cert.Fingerprint)
 	if opts.devNames {
 		log.Warn("ingresso col solo nome attivo: chiunque raggiunga l'host può entrare al posto di un altro")
-		for _, a := range joinAddrs(opts.host, port) {
-			fmt.Fprintf(os.Stderr, "  i giocatori si collegano con: gdr --join %s --fp %s --name <nome>\n", a, cert.Fingerprint)
-		}
-	} else {
-		fmt.Fprintln(os.Stderr, "  i giocatori entrano con un invito; per le prove senza Discord avvia l'host con --dev-name-join")
 	}
+	// Indirizzi per gli inviti e porta sul router, in background: la
+	// finestra del master non aspetta il router.
+	var addrs hostAddrs
+	exposeDone := make(chan struct{})
+	go func() {
+		defer close(exposeDone)
+		exposeHost(ctx, opts, port, &addrs, func(a []string) {
+			printJoinInfo(os.Stderr, opts.devNames, cert.Fingerprint, a)
+		}, log)
+	}()
+	defer func() {
+		cancel()
+		<-exposeDone // la porta sul router si richiude prima di uscire
+	}()
 
 	if opts.noUI {
 		select {
@@ -353,31 +374,4 @@ func localDialHost(listen string) string {
 		return "127.0.0.1"
 	}
 	return h
-}
-
-// joinAddrs restituisce gli indirizzi da comunicare ai giocatori: quello di
-// ascolto se è specifico, altrimenti gli indirizzi LAN della macchina.
-func joinAddrs(listen string, port int) []string {
-	if h := localDialHost(listen); h != "127.0.0.1" || strings.HasPrefix(listen, "127.0.0.1:") {
-		return []string{net.JoinHostPort(h, fmt.Sprint(port))}
-	}
-	return lanAddrs(port)
-}
-
-// lanAddrs elenca gli indirizzi IPv4 non di loopback della macchina, per
-// dire ai giocatori come collegarsi.
-func lanAddrs(port int) []string {
-	ifaces, err := net.InterfaceAddrs()
-	if err != nil {
-		return nil
-	}
-	var out []string
-	for _, a := range ifaces {
-		ipn, ok := a.(*net.IPNet)
-		if !ok || ipn.IP.IsLoopback() || ipn.IP.To4() == nil || ipn.IP.IsLinkLocalUnicast() {
-			continue
-		}
-		out = append(out, net.JoinHostPort(ipn.IP.String(), fmt.Sprint(port)))
-	}
-	return out
 }

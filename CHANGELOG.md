@@ -38,6 +38,10 @@ della roadmap porta una nuova versione minor.
   partita provando tutti gli indirizzi dell'host in parallelo.
 - `--register-scheme` e `--unregister-scheme`: associano i link `gdr://`
   all'eseguibile su Windows (registro dell'utente) e Linux (file `.desktop`).
+- L'host apre da solo la porta sul router con UPnP, la rinnova mentre la
+  partita è aperta e la richiude all'uscita; disattivabile con `--no-upnp`.
+- Indirizzi per gli inviti: IPv6 globali, indirizzo pubblico (da UPnP o
+  indicato con `--public host:porta`) e indirizzi della rete locale.
 - Una seconda finestra dello stesso giocatore (nuovo invito o rientro)
   subentra alla prima, che si chiude; anche il rientro dopo una caduta di
   rete non deve più aspettare che l'host chiuda la connessione vecchia.
