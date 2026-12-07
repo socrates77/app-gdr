@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -131,4 +132,77 @@ func TestNewConfigTLS(t *testing.T) {
 			}
 		})
 	}
+}
+
+// closedURL è un indirizzo su cui non ascolta nessuno.
+func closedURL(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	ln.Close()
+	return "wss://" + addr + "/ws"
+}
+
+// Il client prova tutti gli indirizzi e tiene quello dell'host giusto, anche
+// se un altro indirizzo risponde con un certificato diverso.
+func TestParallelDial(t *testing.T) {
+	good, sc := startTLSServer(t)
+	other, _ := startTLSServer(t)
+	c, err := New(Config{URLs: []string{closedURL(t), other, good}, Fingerprint: sc.Fingerprint, Name: "Alice"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- c.Run(ctx) }()
+	waitEvent(t, c, EventConnected)
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("Run = %v", err)
+	}
+}
+
+func TestParallelDialErrors(t *testing.T) {
+	_, sc := startTLSServer(t)
+	other1, _ := startTLSServer(t)
+	other2, _ := startTLSServer(t)
+
+	// Tutti gli indirizzi con un certificato sbagliato: errore definitivo.
+	c, err := New(Config{URLs: []string{other1, other2}, Fingerprint: sc.Fingerprint, Name: "Alice"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-runAsync(t, c):
+		if !errors.Is(err, netutil.ErrPinMismatch) {
+			t.Fatalf("Run = %v, atteso ErrPinMismatch", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Run continua a riprovare")
+	}
+
+	// Un certificato sbagliato e un indirizzo che non risponde: l'host
+	// giusto potrebbe tornare raggiungibile, quindi si riprova.
+	c, err = New(Config{URLs: []string{other1, closedURL(t)}, Fingerprint: sc.Fingerprint, Name: "Alice",
+		BackoffMin: 10 * time.Millisecond, BackoffMax: 20 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-runAsync(t, c):
+		t.Fatalf("Run si è fermato: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+}
+
+func runAsync(t *testing.T, c *Client) <-chan error {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- c.Run(ctx) }()
+	t.Cleanup(cancel)
+	return done
 }

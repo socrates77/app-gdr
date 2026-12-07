@@ -71,6 +71,8 @@ func TestDemoRooms(t *testing.T) {
 // testFP è un'impronta ben formata (SHA-256 in base64url).
 const testFP = "47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU"
 
+const testLink = "gdr://join?addr=192.168.1.10:7777&addr=[2001:db8::1]:7777&fp=" + testFP + "&ticket=abc.def"
+
 func TestParseFlags(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -96,6 +98,16 @@ func TestParseFlags(t *testing.T) {
 		{"log non valido", []string{"--host", ":1", "--log", "tanto"}, true, ""},
 		{"argomenti in più", []string{"--host", ":1", "extra"}, true, ""},
 		{"versione", []string{"--version"}, false, ""},
+		{"link", []string{testLink}, false, ""},
+		{"link con log", []string{"--log", "debug", testLink}, false, ""},
+		{"link malformato", []string{"gdr://join?addr=1.2.3.4:1"}, true, ""},
+		{"link con nome", []string{"--name", "A", testLink}, true, ""},
+		{"link con host", []string{"--host", ":1", testLink}, true, ""},
+		{"due link", []string{testLink, testLink}, true, ""},
+		{"registra", []string{"--register-scheme"}, false, ""},
+		{"togli registrazione", []string{"--unregister-scheme"}, false, ""},
+		{"registra e togli", []string{"--register-scheme", "--unregister-scheme"}, true, ""},
+		{"registra con host", []string{"--register-scheme", "--host", ":1"}, true, ""},
 		{"versione con log non valido", []string{"--version", "--log", "tanto"}, true, ""},
 	}
 	for _, tc := range tests {
@@ -148,5 +160,20 @@ func TestJoinAddrs(t *testing.T) {
 		if strings.HasPrefix(a, "127.") {
 			t.Errorf("tutte le interfacce: elencato il loopback %s", a)
 		}
+	}
+}
+
+func TestParseFlagsLink(t *testing.T) {
+	opts, err := parseFlags([]string{testLink}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opts.link == nil || len(opts.link.Addrs) != 2 || opts.link.Ticket != "abc.def" || opts.link.Fingerprint != testFP {
+		t.Fatalf("link = %+v", opts.link)
+	}
+	// L'errore su un link sbagliato non riporta il ticket.
+	_, err = parseFlags([]string{"gdr://join?addr=x&fp=" + testFP + "&ticket=segreto"}, io.Discard)
+	if err == nil || strings.Contains(err.Error(), "segreto") {
+		t.Fatalf("errore = %v", err)
 	}
 }

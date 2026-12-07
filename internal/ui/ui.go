@@ -327,7 +327,11 @@ func (g *Game) drawInfo(screen *ebiten.Image, st *client.State) {
 	if st.IsGM() {
 		role = "GM"
 	}
-	line1 := fmt.Sprintf("%s (%s, %s) - %s - ping %d ms", g.name, role, st.PlayerID, status, st.RTT.Milliseconds())
+	name := g.name
+	if st.Name != "" {
+		name = st.Name // assegnato dall'host (es. il nome Discord)
+	}
+	line1 := fmt.Sprintf("%s (%s, %s) - %s - ping %d ms", name, role, st.PlayerID, status, st.RTT.Milliseconds())
 	lines := []string{line1,
 		"Clic: token / muovi / porta   Rotella: zoom   Destro: pan   C: centra   Esc: annulla"}
 	if st.IsGM() {

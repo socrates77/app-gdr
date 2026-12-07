@@ -34,6 +34,13 @@ della roadmap porta una nuova versione minor.
 - Il nome del giocatore compare sul suo token.
 - Opzione `--dev-name-join` per l'host: ammette i giocatori col solo nome,
   per le prove senza Discord.
+- Link d'invito `gdr://join?addr=…&fp=…&ticket=…`: `gdr <link>` apre la
+  partita provando tutti gli indirizzi dell'host in parallelo.
+- `--register-scheme` e `--unregister-scheme`: associano i link `gdr://`
+  all'eseguibile su Windows (registro dell'utente) e Linux (file `.desktop`).
+- Una seconda finestra dello stesso giocatore (nuovo invito o rientro)
+  subentra alla prima, che si chiude; anche il rientro dopo una caduta di
+  rete non deve più aspettare che l'host chiuda la connessione vecchia.
 
 ### Changed
 

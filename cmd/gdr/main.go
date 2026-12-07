@@ -2,6 +2,8 @@
 //
 //	gdr --host :7777                                   server + UI del master
 //	gdr --join 192.168.1.10:7777 --fp <impronta> --name Alice
+//	gdr "gdr://join?addr=…&fp=…&ticket=…"            invito (anche dal clic sul link)
+//	gdr --register-scheme                             registra i link gdr:// (Windows, Linux)
 package main
 
 import (
@@ -37,6 +39,10 @@ type options struct {
 	devNames bool // l'host ammette i giocatori col solo nome (sviluppo)
 	logLevel slog.Level
 	version  bool // stampa la versione ed esce
+
+	link       *netutil.JoinLink // invito gdr:// passato come argomento
+	register   bool              // registra lo schema gdr:// ed esce
+	unregister bool              // toglie la registrazione ed esce
 }
 
 func main() {
@@ -56,6 +62,24 @@ func run(args []string) error {
 	}
 	if opts.version {
 		fmt.Println("gdr", version)
+		return nil
+	}
+	if opts.register || opts.unregister {
+		exe, err := executablePath()
+		if err != nil {
+			return err
+		}
+		if opts.unregister {
+			if err := unregisterScheme(); err != nil {
+				return err
+			}
+			fmt.Println("link gdr:// non più associati a gdr")
+			return nil
+		}
+		if err := registerScheme(exe); err != nil {
+			return err
+		}
+		fmt.Println("link gdr:// associati a", exe)
 		return nil
 	}
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: opts.logLevel}))
@@ -83,20 +107,47 @@ func parseFlags(args []string, out io.Writer) (options, error) {
 	fs.BoolVar(&opts.noUI, "no-ui", false, "con --host: solo server, senza finestra del master")
 	fs.StringVar(&level, "log", "info", "livello di log: debug, info, warn, error")
 	fs.BoolVar(&opts.version, "version", false, "stampa la versione ed esce")
+	fs.BoolVar(&opts.register, "register-scheme", false, "associa i link gdr:// a questo eseguibile (Windows, Linux) ed esce")
+	fs.BoolVar(&opts.unregister, "unregister-scheme", false, "toglie l'associazione dei link gdr:// ed esce")
 	fs.Usage = func() {
-		fmt.Fprintln(out, "Uso:\n  gdr --host :7777 [--name Master] [--no-ui] [--dev-name-join]\n  gdr --join host:porta --fp impronta --name Alice\n  gdr --version\n\nOpzioni:")
+		fmt.Fprintln(out, "Uso:\n  gdr --host :7777 [--name Master] [--no-ui] [--dev-name-join]\n  gdr \"gdr://join?…\"   (invito ricevuto da Discord)\n  gdr --join host:porta --fp impronta --name Alice\n  gdr --register-scheme | --unregister-scheme\n  gdr --version\n\nOpzioni:")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
 		return options{}, err
 	}
-	if fs.NArg() > 0 {
-		return options{}, fmt.Errorf("argomenti inattesi: %v", fs.Args())
-	}
 	if err := opts.logLevel.UnmarshalText([]byte(level)); err != nil {
 		return options{}, fmt.Errorf("--log: %w", err)
 	}
 	if opts.version {
+		if fs.NArg() > 0 {
+			return options{}, fmt.Errorf("argomenti inattesi: %v", fs.Args())
+		}
+		return opts, nil
+	}
+	if fs.NArg() == 1 && netutil.IsJoinLink(fs.Arg(0)) {
+		// L'errore di ParseJoinLink non contiene il link (c'è il ticket).
+		l, err := netutil.ParseJoinLink(fs.Arg(0))
+		if err != nil {
+			return options{}, err
+		}
+		if opts.host != "" || opts.join != "" || opts.name != "" || opts.fp != "" ||
+			opts.noUI || opts.devNames || opts.register || opts.unregister {
+			return options{}, errors.New("con un link gdr:// si può usare solo --log")
+		}
+		opts.link = &l
+		return opts, nil
+	}
+	if fs.NArg() > 0 {
+		return options{}, fmt.Errorf("argomenti inattesi: %v", fs.Args())
+	}
+	if opts.register || opts.unregister {
+		if opts.register && opts.unregister {
+			return options{}, errors.New("usa --register-scheme oppure --unregister-scheme")
+		}
+		if opts.host != "" || opts.join != "" {
+			return options{}, errors.New("--register-scheme e --unregister-scheme vanno da soli")
+		}
 		return opts, nil
 	}
 	switch {
@@ -104,7 +155,7 @@ func parseFlags(args []string, out io.Writer) (options, error) {
 		return options{}, errors.New("usa --host oppure --join, non entrambi")
 	case opts.host == "" && opts.join == "":
 		fs.Usage()
-		return options{}, errors.New("serve --host o --join")
+		return options{}, errors.New("serve --host, --join o un link gdr://")
 	case opts.join != "" && strings.TrimSpace(opts.name) == "":
 		return options{}, errors.New("con --join serve --name")
 	case opts.join != "" && opts.fp == "":
@@ -237,21 +288,46 @@ func runHost(ctx context.Context, opts options, log *slog.Logger) error {
 func runJoin(ctx context.Context, opts options, log *slog.Logger) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	url, err := client.URLFromAddr(opts.join)
+	cfg, title, err := joinConfig(opts, log)
 	if err != nil {
 		return err
 	}
-	c, err := client.New(client.Config{URL: url, Fingerprint: opts.fp, Name: opts.name, Logger: log})
+	c, err := client.New(cfg)
 	if err != nil {
 		return err
 	}
-	log.Info("collegamento all'host", "versione", version, "addr", opts.join, "name", opts.name)
 	clientErr := runClient(ctx, cancel, c)
-	if err := ui.Run(ctx, c, opts.name, "GdR – "+opts.name); err != nil {
+	if err := ui.Run(ctx, c, opts.name, title); err != nil {
 		return err
 	}
 	cancel()
 	return <-clientErr
+}
+
+// joinConfig prepara la configurazione del client da un invito gdr:// o da
+// --join/--fp/--name, con il titolo della finestra.
+func joinConfig(opts options, log *slog.Logger) (client.Config, string, error) {
+	cfg := client.Config{Logger: log}
+	if l := opts.link; l != nil {
+		for _, a := range l.Addrs {
+			u, err := client.URLFromAddr(a)
+			if err != nil {
+				return client.Config{}, "", err
+			}
+			cfg.URLs = append(cfg.URLs, u)
+		}
+		cfg.Fingerprint, cfg.Ticket = l.Fingerprint, l.Ticket
+		// Il link contiene il ticket: nel log solo gli indirizzi.
+		log.Info("collegamento all'host da invito", "versione", version, "indirizzi", l.Addrs)
+		return cfg, "GdR", nil
+	}
+	u, err := client.URLFromAddr(opts.join)
+	if err != nil {
+		return client.Config{}, "", err
+	}
+	cfg.URL, cfg.Fingerprint, cfg.Name = u, opts.fp, opts.name
+	log.Info("collegamento all'host", "versione", version, "addr", opts.join, "name", opts.name)
+	return cfg, "GdR – " + opts.name, nil
 }
 
 // runClient avvia il client in background. Se l'host rifiuta l'ingresso in

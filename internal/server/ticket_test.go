@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
+
 	"gdr/internal/proto"
 )
 
@@ -217,22 +219,28 @@ func TestTicketJoin(t *testing.T) {
 		t.Fatalf("rientro = %+v (primo %+v)", wel2, wel)
 	}
 
-	// Un secondo collegamento mentre il primo è attivo: rifiuto temporaneo.
-	_, msg = hello(t, url, proto.Hello{Session: wel.SessionToken})
-	wantReject(t, msg, proto.CodeNameInUse)
-	again.ws.CloseNow()
+	// Un secondo collegamento con lo stesso token mentre il primo è attivo
+	// (es. rete caduta che l'host non ha ancora notato): subentra, e la
+	// connessione vecchia si chiude col motivo "replaced".
+	again2, msg := hello(t, url, proto.Hello{Session: wel.SessionToken})
+	if w, ok := msg.(proto.Welcome); !ok || w.PlayerID != wel.PlayerID {
+		t.Fatalf("subentro col token: %#v", msg)
+	}
+	wantReplaced(t, again)
 
-	// Un nuovo ticket per lo stesso utente Discord: stesso giocatore, nuovo
-	// token di sessione; il vecchio non vale più.
+	// Un nuovo ticket per lo stesso utente Discord (una seconda finestra):
+	// stesso giocatore, nuovo token di sessione, la connessione attiva si
+	// chiude e il vecchio token non vale più.
 	t2, _ := srv.IssueTicket("1001", "Alice")
-	c3, msg := helloRetry(t, url, proto.Hello{Ticket: t2})
+	c3, msg := hello(t, url, proto.Hello{Ticket: t2})
 	wel3, ok := msg.(proto.Welcome)
 	if !ok || wel3.PlayerID != wel.PlayerID || wel3.SessionToken == "" || wel3.SessionToken == wel.SessionToken {
 		t.Fatalf("nuovo ticket: %#v", msg)
 	}
-	c3.ws.CloseNow()
+	wantReplaced(t, again2)
 	_, msg = hello(t, url, proto.Hello{Session: wel.SessionToken})
 	wantReject(t, msg, proto.CodeBadSession)
+	c3.ws.CloseNow()
 
 	// Il token di sessione scade SessionTTL dopo l'ultimo ingresso.
 	clock.Add(int64(DefaultSessionTTL / time.Second))
@@ -277,6 +285,31 @@ func TestNameJoinDisabled(t *testing.T) {
 	if w, ok := msg.(proto.Welcome); !ok || w.Role != proto.RoleGM || w.SessionToken != "" {
 		t.Fatalf("master: %#v", msg)
 	}
+}
+
+// wantReplaced verifica che il server chiuda la connessione col motivo
+// "replaced", dopo eventuali messaggi di stato.
+func wantReplaced(t *testing.T, c *testClient) {
+	t.Helper()
+	for {
+		_, err := c.recv()
+		if err == nil {
+			continue
+		}
+		var ce websocket.CloseError
+		if !errors.As(err, &ce) || ce.Code != websocket.StatusPolicyViolation || ce.Reason != proto.CodeReplaced {
+			t.Fatalf("chiusura = %v, attesa %q", err, proto.CodeReplaced)
+		}
+		return
+	}
+}
+
+// Col solo nome (sviluppo) non si subentra: si aspetta che l'altro esca.
+func TestNameJoinNoTakeover(t *testing.T) {
+	url := startServer(t, nil)
+	join(t, url, "Alice", "")
+	_, msg := hello(t, url, proto.Hello{Name: "Alice"})
+	wantReject(t, msg, proto.CodeNameInUse)
 }
 
 func findToken(ts []proto.Token, id string) (proto.Token, bool) {

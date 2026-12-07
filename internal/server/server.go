@@ -95,6 +95,10 @@ type conn struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	out    chan []byte
+	// replaced si chiude (una volta, dalla goroutine di Run) quando il
+	// giocatore entra da un'altra connessione: writeLoop chiude il WebSocket
+	// col motivo proto.CodeReplaced.
+	replaced chan struct{}
 
 	// Scritti dalla goroutine di Run prima che la connessione sia attiva.
 	player world.PlayerID
@@ -247,7 +251,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	c := &conn{ctx: ctx, cancel: cancel, out: make(chan []byte, s.cfg.OutQueue)}
+	c := &conn{ctx: ctx, cancel: cancel, out: make(chan []byte, s.cfg.OutQueue), replaced: make(chan struct{})}
 	reply := make(chan *proto.Reject, 1)
 	select {
 	case s.joinCh <- joinReq{c: c, hello: hello, reply: reply}:
@@ -338,6 +342,12 @@ func (s *Server) writeLoop(c *conn, ws *websocket.Conn) {
 		select {
 		case <-c.ctx.Done():
 			return
+		case <-c.replaced:
+			// Close manda il motivo al client e sblocca readLoop. Annullare
+			// il contesto prima chiuderebbe la connessione senza motivo.
+			ws.Close(websocket.StatusPolicyViolation, proto.CodeReplaced)
+			c.cancel()
+			return
 		case b := <-c.out:
 			wctx, cancel := context.WithTimeout(c.ctx, s.cfg.WriteTimeout)
 			err := ws.Write(wctx, websocket.MessageText, b)
@@ -424,8 +434,17 @@ func (s *Server) handleJoin(c *conn, h proto.Hello) *proto.Reject {
 			isNew = true
 		}
 	}
-	if _, busy := s.byPlayer[pid]; busy {
-		return &proto.Reject{Code: proto.CodeNameInUse, Reason: "giocatore già collegato in questa sessione"}
+	if old, busy := s.byPlayer[pid]; busy {
+		// Con un ticket o un token di sessione chi entra è davvero quel
+		// giocatore (o la sua nuova finestra): subentra alla connessione
+		// vecchia, che si chiude con il motivo "replaced". Col solo nome no:
+		// chiunque potrebbe scalzare un altro.
+		if h.Ticket == "" && h.Session == "" {
+			return &proto.Reject{Code: proto.CodeNameInUse, Reason: "giocatore già collegato in questa sessione"}
+		}
+		s.log.Info("subentro a una connessione attiva", "name", old.name, "player", pid)
+		s.detach(old)
+		close(old.replaced)
 	}
 
 	if isNew {
@@ -622,11 +641,16 @@ func (s *Server) viewFor(c *conn, msg proto.Message) (proto.Message, bool) {
 }
 
 func (s *Server) drop(c *conn) {
+	s.detach(c)
+	c.cancel()
+}
+
+// detach toglie c dalle connessioni attive: non riceve più messaggi.
+func (s *Server) detach(c *conn) {
 	delete(s.conns, c)
 	if s.byPlayer[c.player] == c {
 		delete(s.byPlayer, c.player)
 	}
-	c.cancel()
 }
 
 func (s *Server) closeAll() {

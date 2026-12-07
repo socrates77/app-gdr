@@ -53,6 +53,17 @@ avvio:
 Si avviano da terminale con le opzioni descritte sotto (`./gdr --host :7777`,
 `gdr.exe --join ...`).
 
+Per aprire le partite con un clic sui link d'invito `gdr://`, una volta sola
+(rifallo se sposti l'eseguibile):
+
+```sh
+gdr.exe --register-scheme     # Windows
+./gdr --register-scheme       # Linux
+```
+
+Su macOS la registrazione arriverà con il pacchetto `.app` (Fase 4): per ora
+l'invito si apre da Terminale, `./gdr "gdr://join?…"` (con le virgolette).
+
 ## Compilare e provare
 
 ```sh
@@ -81,6 +92,8 @@ go build -o gdr ./cmd/gdr
 | `--dev-name-join` | con `--host`: ammette i giocatori col solo nome, senza invito. Solo per sviluppo e prove: chiunque raggiunga l'host può entrare al posto di un altro |
 | `--log livello` | `debug`, `info` (predefinito), `warn`, `error` |
 | `--version` | stampa la versione ed esce |
+| `gdr://join?…` | apre l'invito (unico argomento, eventualmente dopo `--log`): indirizzi dell'host, impronta e ticket sono nel link |
+| `--register-scheme` / `--unregister-scheme` | associa i link `gdr://` a questo eseguibile, o toglie l'associazione (Windows, Linux) |
 
 Mappa di prova: 20×15 con cinque stanze e porte (chiuse, una aperta, una
 chiusa a chiave); ogni giocatore che entra per la prima volta riceve un token
@@ -207,8 +220,9 @@ Identità: un ticket firmato dall'host (Ed25519, monouso, valido 10 minuti,
 legato alla sessione e all'ID Discord) fa entrare il giocatore e gli dà un
 token di sessione per rientrare dopo una disconnessione. Rientrando si
 ritrovano lo stesso giocatore e lo stesso token; due connessioni attive per
-lo stesso giocatore non sono ammesse. Con `--dev-name-join` l'identità è il
-nome.
+lo stesso giocatore non sono ammesse: chi entra di nuovo con un invito o con il
+token subentra, e la finestra vecchia si chiude. Con `--dev-name-join`
+l'identità è il nome e non si subentra.
 
 ## Roadmap
 

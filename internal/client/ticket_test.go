@@ -134,3 +134,45 @@ func TestNewConfigCredentials(t *testing.T) {
 		})
 	}
 }
+
+// Una seconda finestra con un nuovo invito dello stesso utente subentra: la
+// prima si ferma con ErrReplaced invece di riprovare.
+func TestSecondWindowReplacesFirst(t *testing.T) {
+	srv, ks := startTicketServer(t)
+	newClient := func() *Client {
+		ticket, err := srv.IssueTicket("1001", "Alice")
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, err := New(Config{URL: ks.url, Ticket: ticket,
+			BackoffMin: 10 * time.Millisecond, BackoffMax: 50 * time.Millisecond})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	first := newClient()
+	firstDone := runAsync(t, first)
+	waitEvent(t, first, EventConnected)
+
+	second := newClient()
+	secondDone := runAsync(t, second)
+	waitEvent(t, second, EventConnected)
+
+	select {
+	case err := <-firstDone:
+		if !errors.Is(err, ErrReplaced) {
+			t.Fatalf("prima finestra: Run = %v, atteso ErrReplaced", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("la prima finestra non si è fermata")
+	}
+	if second.State().PlayerID != first.State().PlayerID {
+		t.Fatal("la seconda finestra non ha ritrovato lo stesso giocatore")
+	}
+	select {
+	case err := <-secondDone:
+		t.Fatalf("seconda finestra fermata: %v", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+}
