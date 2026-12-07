@@ -30,7 +30,7 @@ func startMapServer(t *testing.T, rows []string, mod func(*Config)) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := Config{World: w, GMKey: testGMKey, Spawn: spawns[0]}
+	cfg := Config{World: w, GMKey: testGMKey, Spawn: spawns[0], AllowNameJoin: true}
 	if mod != nil {
 		mod(&cfg)
 	}

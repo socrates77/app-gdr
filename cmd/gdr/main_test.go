@@ -84,6 +84,8 @@ func TestParseFlags(t *testing.T) {
 		{"join", []string{"--join", "192.168.1.10:7777", "--fp", testFP, "--name", "Alice"}, false, "Alice"},
 		{"join senza impronta", []string{"--join", "192.168.1.10:7777", "--name", "Alice"}, true, ""},
 		{"join con impronta malformata", []string{"--join", "192.168.1.10:7777", "--fp", "abc", "--name", "Alice"}, true, ""},
+		{"host per sviluppo", []string{"--host", ":7777", "--dev-name-join"}, false, defaultGMName},
+		{"dev-name-join con join", []string{"--join", "a:1", "--fp", testFP, "--name", "A", "--dev-name-join"}, true, ""},
 		{"host con impronta", []string{"--host", ":7777", "--fp", testFP}, true, ""},
 		{"nessuna modalità", nil, true, ""},
 		{"entrambe", []string{"--host", ":7777", "--join", "a:1", "--name", "x"}, true, ""},

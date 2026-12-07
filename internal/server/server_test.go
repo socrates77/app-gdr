@@ -18,6 +18,13 @@ const testGMKey = "chiave-di-prova"
 // startServer avvia un server su una mappa 10×6 con un muro in x=4.
 func startServer(t *testing.T, mod func(*Config)) string {
 	t.Helper()
+	_, url := startServerSrv(t, mod)
+	return url
+}
+
+// startServerSrv è come startServer ma restituisce anche il server.
+func startServerSrv(t *testing.T, mod func(*Config)) (*Server, string) {
+	t.Helper()
 	w, err := world.New(10, 6)
 	if err != nil {
 		t.Fatal(err)
@@ -25,7 +32,7 @@ func startServer(t *testing.T, mod func(*Config)) string {
 	for y := 0; y < 5; y++ {
 		_ = w.SetBlocked(world.Pos{X: 4, Y: y}, true)
 	}
-	cfg := Config{World: w, GMKey: testGMKey, Spawn: world.Pos{X: 1, Y: 1}}
+	cfg := Config{World: w, GMKey: testGMKey, Spawn: world.Pos{X: 1, Y: 1}, AllowNameJoin: true}
 	if mod != nil {
 		mod(&cfg)
 	}
@@ -45,7 +52,7 @@ func startServer(t *testing.T, mod func(*Config)) string {
 		<-runDone
 		hs.Close()
 	})
-	return "ws" + strings.TrimPrefix(hs.URL, "http")
+	return srv, "ws" + strings.TrimPrefix(hs.URL, "http")
 }
 
 type testClient struct {

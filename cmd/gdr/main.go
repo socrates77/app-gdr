@@ -34,6 +34,7 @@ type options struct {
 	fp       string // impronta del certificato dell'host (pinning)
 	name     string
 	noUI     bool
+	devNames bool // l'host ammette i giocatori col solo nome (sviluppo)
 	logLevel slog.Level
 	version  bool // stampa la versione ed esce
 }
@@ -78,11 +79,12 @@ func parseFlags(args []string, out io.Writer) (options, error) {
 	fs.StringVar(&opts.join, "join", "", "collegati all'host `host:porta` (es. 192.168.1.10:7777)")
 	fs.StringVar(&opts.fp, "fp", "", "con --join: `impronta` del certificato dell'host, stampata all'avvio dell'host")
 	fs.StringVar(&opts.name, "name", "", "nome del giocatore (con --host: nome del master)")
+	fs.BoolVar(&opts.devNames, "dev-name-join", false, "con --host: ammette i giocatori col solo nome, senza invito (solo per sviluppo e prove in LAN: chiunque raggiunga l'host può prendere il posto di un altro)")
 	fs.BoolVar(&opts.noUI, "no-ui", false, "con --host: solo server, senza finestra del master")
 	fs.StringVar(&level, "log", "info", "livello di log: debug, info, warn, error")
 	fs.BoolVar(&opts.version, "version", false, "stampa la versione ed esce")
 	fs.Usage = func() {
-		fmt.Fprintln(out, "Uso:\n  gdr --host :7777 [--name Master] [--no-ui]\n  gdr --join host:porta --fp impronta --name Alice\n  gdr --version\n\nOpzioni:")
+		fmt.Fprintln(out, "Uso:\n  gdr --host :7777 [--name Master] [--no-ui] [--dev-name-join]\n  gdr --join host:porta --fp impronta --name Alice\n  gdr --version\n\nOpzioni:")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
@@ -109,6 +111,8 @@ func parseFlags(args []string, out io.Writer) (options, error) {
 		return options{}, errors.New("con --join serve --fp (l'impronta che l'host stampa all'avvio)")
 	case opts.host != "" && opts.fp != "":
 		return options{}, errors.New("--fp vale solo con --join")
+	case opts.join != "" && opts.devNames:
+		return options{}, errors.New("--dev-name-join vale solo con --host")
 	case opts.join != "" && opts.noUI:
 		return options{}, errors.New("--no-ui vale solo con --host")
 	}
@@ -143,7 +147,8 @@ func runHost(ctx context.Context, opts options, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	srv, err := server.New(server.Config{World: w, GMKey: gmKey, Spawn: spawn, Logger: log})
+	srv, err := server.New(server.Config{World: w, GMKey: gmKey, Spawn: spawn, Logger: log,
+		AllowNameJoin: opts.devNames})
 	if err != nil {
 		return err
 	}
@@ -189,8 +194,13 @@ func runHost(ctx context.Context, opts options, log *slog.Logger) error {
 	// L'impronta non è un segreto (identifica il certificato, non dà
 	// accesso): si può scrivere nel log e mandare ai giocatori.
 	log.Info("host avviato", "versione", version, "ascolto", tcp.Addr().String(), "impronta", cert.Fingerprint)
-	for _, a := range joinAddrs(opts.host, port) {
-		fmt.Fprintf(os.Stderr, "  i giocatori si collegano con: gdr --join %s --fp %s --name <nome>\n", a, cert.Fingerprint)
+	if opts.devNames {
+		log.Warn("ingresso col solo nome attivo: chiunque raggiunga l'host può entrare al posto di un altro")
+		for _, a := range joinAddrs(opts.host, port) {
+			fmt.Fprintf(os.Stderr, "  i giocatori si collegano con: gdr --join %s --fp %s --name <nome>\n", a, cert.Fingerprint)
+		}
+	} else {
+		fmt.Fprintln(os.Stderr, "  i giocatori entrano con un invito; per le prove senza Discord avvia l'host con --dev-name-join")
 	}
 
 	if opts.noUI {

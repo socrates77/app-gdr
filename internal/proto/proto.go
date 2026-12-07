@@ -7,7 +7,12 @@ import (
 )
 
 // Version è la versione del protocollo; il client la manda nell'Hello.
-const Version = 1
+// La 2 introduce ticket e token di sessione (Fase 3).
+const Version = 2
+
+// MaxCredentialLen è la lunghezza massima di ticket e token di sessione
+// nell'Hello.
+const MaxCredentialLen = 2048
 
 // MsgType è il tipo di un messaggio nella busta.
 type MsgType string
@@ -66,6 +71,8 @@ const (
 	CodeSameState   = "same_state"
 	CodeUnknownUser = "unknown_player"
 	CodeVersion     = "protocol_version"
+	CodeBadTicket   = "bad_ticket"  // ticket non valido, scaduto o già usato
+	CodeBadSession  = "bad_session" // token di sessione non valido o scaduto
 	CodeInternal    = "internal"
 )
 
@@ -103,6 +110,7 @@ type Token struct {
 	Speed   int    `json:"speed"`
 	Vision  int    `json:"vision"`
 	Hidden  bool   `json:"hidden,omitempty"`
+	Name    string `json:"name,omitempty"` // nome del proprietario; vuoto per i PNG
 }
 
 // EdgeRef identifica un bordo: se Vertical è il lato ovest della casella
@@ -120,20 +128,29 @@ type EdgeState struct {
 	State string `json:"state"`
 }
 
-// Hello apre la sessione. In Fase 1 contiene solo il nome; GMKey è la
-// chiave casuale che l'host consegna alla propria UI per il ruolo GM.
+// Hello apre la sessione con esattamente una credenziale:
+//   - Ticket: invito firmato dall'host (arriva da Discord), monouso;
+//   - Session: token di sessione ricevuto in un Welcome precedente, per
+//     rientrare dopo una disconnessione;
+//   - Name: solo per la UI del master (insieme a GMKey, la chiave casuale che
+//     l'host le consegna) o se l'host permette l'ingresso col nome (sviluppo).
 type Hello struct {
-	Proto int    `json:"proto"`
-	Name  string `json:"name"`
-	GMKey string `json:"gm_key,omitempty"`
+	Proto   int    `json:"proto"`
+	Name    string `json:"name,omitempty"`
+	GMKey   string `json:"gm_key,omitempty"`
+	Ticket  string `json:"ticket,omitempty"`
+	Session string `json:"session,omitempty"`
 }
 
-// Welcome conferma l'ingresso e porta lo snapshot iniziale.
+// Welcome conferma l'ingresso e porta lo snapshot iniziale. SessionToken è
+// il token per rientrare senza un nuovo ticket: sostituisce il precedente.
 type Welcome struct {
-	PlayerID string   `json:"player_id"`
-	Role     string   `json:"role"`
-	Tokens   []string `json:"tokens"` // token controllati dal giocatore
-	Snapshot Snapshot `json:"snapshot"`
+	PlayerID     string   `json:"player_id"`
+	Name         string   `json:"name"`
+	Role         string   `json:"role"`
+	Tokens       []string `json:"tokens"` // token controllati dal giocatore
+	SessionToken string   `json:"session_token,omitempty"`
+	Snapshot     Snapshot `json:"snapshot"`
 }
 
 // Intent è un'azione proposta dal client. Deve avere esattamente un'azione.
@@ -311,6 +328,24 @@ func (EntityEnter) Type() MsgType     { return TypeEntityEnter }
 func (EntityLeave) Type() MsgType     { return TypeEntityLeave }
 
 // validate controlla i vincoli che il JSON da solo non esprime.
+func (h Hello) validate() error {
+	n := 0
+	for _, v := range []string{h.Name, h.Ticket, h.Session} {
+		if v != "" {
+			n++
+		}
+	}
+	switch {
+	case n != 1:
+		return fmt.Errorf("hello con %d credenziali invece di una: %w", n, ErrInvalid)
+	case h.GMKey != "" && h.Name == "":
+		return fmt.Errorf("chiave GM senza nome: %w", ErrInvalid)
+	case len(h.Ticket) > MaxCredentialLen || len(h.Session) > MaxCredentialLen || len(h.GMKey) > MaxCredentialLen:
+		return fmt.Errorf("credenziale troppo lunga: %w", ErrInvalid)
+	}
+	return nil
+}
+
 func (in Intent) validate() error {
 	if in.actions() != 1 {
 		return fmt.Errorf("intent con %d azioni invece di una: %w", in.actions(), ErrInvalid)

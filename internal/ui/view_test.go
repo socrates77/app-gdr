@@ -258,3 +258,21 @@ func TestCellColor(t *testing.T) {
 		}
 	}
 }
+
+func TestTokenLabel(t *testing.T) {
+	tests := []struct {
+		tok  proto.Token
+		want string
+	}{
+		{proto.Token{OwnerID: "p1", Name: "Alice"}, "Alice"},
+		{proto.Token{OwnerID: "p1"}, "p1"},
+		{proto.Token{OwnerID: "gm"}, "PNG"},
+		{proto.Token{OwnerID: "gm", Hidden: true}, "PNG (n)"},
+		{proto.Token{OwnerID: "p2", Name: "Bob", Hidden: true}, "Bob (n)"},
+	}
+	for _, tt := range tests {
+		if got := tokenLabel(tt.tok); got != tt.want {
+			t.Errorf("tokenLabel(%+v) = %q, atteso %q", tt.tok, got, tt.want)
+		}
+	}
+}

@@ -39,9 +39,10 @@ var ErrRejected = errors.New("ingresso rifiutato dall'host")
 
 // Config configura il client.
 type Config struct {
-	URL          string // es. wss://192.168.1.10:7777/ws (vedi URLFromAddr)
-	Fingerprint  string // impronta del certificato dell'host; obbligatoria con wss://
-	Name         string
+	URL          string       // es. wss://192.168.1.10:7777/ws (vedi URLFromAddr)
+	Fingerprint  string       // impronta del certificato dell'host; obbligatoria con wss://
+	Ticket       string       // invito dell'host; in alternativa a Name
+	Name         string       // UI del master (con GMKey) o host che ammette l'ingresso col nome
 	GMKey        string       // solo per la UI del master
 	HTTPClient   *http.Client // nil = client HTTP standard; i test lo usano per la rete in memoria
 	Logger       *slog.Logger
@@ -82,6 +83,10 @@ type Client struct {
 	cmds   chan command
 	events chan Event
 	state  atomic.Pointer[State]
+
+	// Usato solo dalla goroutine di Run: token di sessione dell'ultimo
+	// Welcome, per rientrare senza riusare il ticket (che è monouso).
+	sessionToken string
 }
 
 type command struct {
@@ -130,8 +135,12 @@ func New(cfg Config) (*Client, error) {
 	default:
 		return nil, fmt.Errorf("client: schema %q non supportato", u.Scheme)
 	}
-	if strings.TrimSpace(cfg.Name) == "" {
-		return nil, errors.New("client: nome mancante")
+	hasName := strings.TrimSpace(cfg.Name) != ""
+	switch {
+	case hasName == (cfg.Ticket != ""):
+		return nil, errors.New("client: serve un ticket oppure un nome")
+	case cfg.GMKey != "" && !hasName:
+		return nil, errors.New("client: la chiave GM va con un nome")
 	}
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
@@ -317,12 +326,15 @@ func (c *Client) session(ctx context.Context) (welcomed bool, err error) {
 		return seq, nil
 	}
 
-	if _, err := write(proto.Hello{Proto: proto.Version, Name: c.cfg.Name, GMKey: c.cfg.GMKey}); err != nil {
+	if _, err := write(c.hello()); err != nil {
 		return false, err
 	}
 	wel, err := c.readWelcome(ctx, ws)
 	if err != nil {
 		return false, err
+	}
+	if wel.SessionToken != "" {
+		c.sessionToken = wel.SessionToken
 	}
 	st := fromWelcome(wel)
 	c.state.Store(st)
@@ -402,6 +414,21 @@ func (c *Client) session(ctx context.Context) (welcomed bool, err error) {
 			}
 		}
 	}
+}
+
+// hello sceglie la credenziale: il token di sessione se c'è, altrimenti il
+// ticket, altrimenti il nome.
+func (c *Client) hello() proto.Hello {
+	h := proto.Hello{Proto: proto.Version}
+	switch {
+	case c.sessionToken != "":
+		h.Session = c.sessionToken
+	case c.cfg.Ticket != "":
+		h.Ticket = c.cfg.Ticket
+	default:
+		h.Name, h.GMKey = c.cfg.Name, c.cfg.GMKey
+	}
+	return h
 }
 
 func (c *Client) readWelcome(ctx context.Context, ws *websocket.Conn) (proto.Welcome, error) {

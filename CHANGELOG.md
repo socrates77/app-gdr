@@ -27,11 +27,23 @@ della roadmap porta una nuova versione minor.
   e accetta solo WebSocket su TLS 1.3; all'avvio stampa l'impronta del
   certificato insieme al comando da dare ai giocatori.
 - Opzione `--fp` per `--join`: l'impronta del certificato dell'host.
+- Ingresso con invito: l'host firma ticket monouso (Ed25519, validi 10
+  minuti, legati alla sessione e all'utente Discord); chi entra con un ticket
+  riceve un token di sessione per rientrare dopo una disconnessione, valido
+  24 ore dall'ultimo ingresso.
+- Il nome del giocatore compare sul suo token.
+- Opzione `--dev-name-join` per l'host: ammette i giocatori col solo nome,
+  per le prove senza Discord.
 
 ### Changed
 
 - `--join` richiede `--fp`. Anche la finestra del master si collega al
   proprio server su TLS.
+- Protocollo versione 2: l'`hello` porta un ticket, un token di sessione o
+  un nome; il `welcome` porta nome e token di sessione; i token hanno il
+  nome del proprietario; nuovi codici di rifiuto `bad_ticket` e
+  `bad_session`.
+- Senza `--dev-name-join` l'host non ammette più l'ingresso col solo nome.
 
 ### Fixed
 
@@ -43,6 +55,9 @@ della roadmap porta una nuova versione minor.
 - Pinning del certificato: il client accetta solo l'host con l'impronta
   attesa e smette di riprovare se il certificato è diverso. Nessuno sulla
   rete può leggere o alterare il traffico di gioco, né fingersi l'host.
+- Non si può più entrare al posto di un altro giocatore scrivendo il suo
+  nome. Ticket e token di sessione non finiscono nei log; l'host conserva
+  solo l'hash dei token di sessione.
 
 ## [0.2.0] - 2026-11-30
 

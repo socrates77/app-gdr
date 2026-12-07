@@ -223,3 +223,20 @@ func nextViewAs(players []string, cur string) string {
 	}
 	return ""
 }
+
+// tokenLabel è la scritta sotto un token: il nome del giocatore, "PNG" per
+// i token del master, l'ID del proprietario se il nome manca; "(n)" se è
+// nascosto.
+func tokenLabel(t proto.Token) string {
+	label := t.Name
+	switch {
+	case t.OwnerID == "gm":
+		label = "PNG"
+	case label == "":
+		label = t.OwnerID
+	}
+	if t.Hidden {
+		label += " (n)"
+	}
+	return label
+}
