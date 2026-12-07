@@ -30,6 +30,7 @@ const (
 type State struct {
 	Connected bool
 	PlayerID  string
+	Name      string // nome del giocatore assegnato dall'host
 	Role      string
 	Version   uint64
 	Width     int
@@ -159,6 +160,7 @@ func fromWelcome(w proto.Welcome) *State {
 	s := fromSnapshot(w.Snapshot, nil)
 	s.Connected = true
 	s.PlayerID = w.PlayerID
+	s.Name = w.Name
 	s.Role = w.Role
 	s.own = make(map[string]bool, len(w.Tokens))
 	for _, id := range w.Tokens {

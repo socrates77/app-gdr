@@ -93,7 +93,7 @@ const gmKey = "chiave-di-prova"
 // gmKey.
 func startHostWith(t *testing.T, w *world.World, spawn world.Pos) host {
 	t.Helper()
-	srv, err := server.New(server.Config{World: w, Spawn: spawn, GMKey: gmKey})
+	srv, err := server.New(server.Config{World: w, Spawn: spawn, GMKey: gmKey, AllowNameJoin: true})
 	if err != nil {
 		t.Fatal(err)
 	}

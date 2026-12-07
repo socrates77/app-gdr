@@ -52,7 +52,7 @@ func startServer(t *testing.T) *killableServer {
 // startServerWith avvia un server vero sul mondo dato.
 func startServerWith(t *testing.T, w *world.World, spawn world.Pos) *killableServer {
 	t.Helper()
-	srv, err := server.New(server.Config{World: w, GMKey: testGMKey, Spawn: spawn})
+	srv, err := server.New(server.Config{World: w, GMKey: testGMKey, Spawn: spawn, AllowNameJoin: true})
 	if err != nil {
 		t.Fatal(err)
 	}

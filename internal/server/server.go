@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
 	"errors"
@@ -49,6 +50,14 @@ type Config struct {
 	HelloTimeout time.Duration
 	WriteTimeout time.Duration
 	OutQueue     int // messaggi in coda per connessione prima di scollegarla
+
+	// AllowNameJoin permette ai giocatori di entrare col solo nome, senza
+	// ticket: chiunque raggiunga l'host può prendere il posto di un altro.
+	// Solo per lo sviluppo e le prove in LAN.
+	AllowNameJoin bool
+	TicketTTL     time.Duration    // durata dei ticket; 0 = DefaultTicketTTL
+	SessionTTL    time.Duration    // durata dei token di sessione dall'ultimo ingresso; 0 = DefaultSessionTTL
+	Now           func() time.Time // orologio; nil = time.Now (i test lo sostituiscono)
 }
 
 // Server è il server autoritativo. Lo stato (World e connessioni) lo
@@ -60,14 +69,25 @@ type Server struct {
 	leaveCh chan *conn
 	inCh    chan inbound
 	done    chan struct{}
+	tickets *tickets // immutabile: usabile da qualunque goroutine
 
 	// Posseduti dalla goroutine di Run.
-	w          *world.World
-	fog        *fog.Fog
-	conns      map[*conn]struct{}
-	byPlayer   map[world.PlayerID]*conn
-	names      map[string]world.PlayerID
-	nextPlayer int
+	w           *world.World
+	fog         *fog.Fog
+	conns       map[*conn]struct{}
+	byPlayer    map[world.PlayerID]*conn
+	idents      map[string]world.PlayerID // "discord:<id>" o "name:<nome>" → giocatore
+	playerNames map[world.PlayerID]string
+	usedTickets map[string]time.Time // nonce → scadenza del ticket
+	sessions    map[[32]byte]session // hash del token → sessione
+	sessionOf   map[world.PlayerID][32]byte
+	nextPlayer  int
+}
+
+// session è un token di sessione valido, ricordato solo come hash.
+type session struct {
+	player  world.PlayerID
+	expires time.Time
 }
 
 // conn è una connessione WebSocket accettata.
@@ -126,6 +146,19 @@ func New(cfg Config) (*Server, error) {
 	if cfg.OutQueue == 0 {
 		cfg.OutQueue = DefaultOutQueue
 	}
+	if cfg.TicketTTL == 0 {
+		cfg.TicketTTL = DefaultTicketTTL
+	}
+	if cfg.SessionTTL == 0 {
+		cfg.SessionTTL = DefaultSessionTTL
+	}
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
+	tk, err := newTickets(cfg.TicketTTL)
+	if err != nil {
+		return nil, fmt.Errorf("server: %w", err)
+	}
 	w, h := cfg.World.Size()
 	fg := fog.New(w, h, fog.Options{GroupVision: cfg.GroupVision})
 	if _, err := fg.Update(cfg.World); err != nil {
@@ -140,10 +173,28 @@ func New(cfg Config) (*Server, error) {
 		inCh:     make(chan inbound),
 		done:     make(chan struct{}),
 		w:        cfg.World,
+		tickets:  tk,
 		conns:    make(map[*conn]struct{}),
 		byPlayer: make(map[world.PlayerID]*conn),
-		names:    make(map[string]world.PlayerID),
+
+		idents:      make(map[string]world.PlayerID),
+		playerNames: make(map[world.PlayerID]string),
+		usedTickets: make(map[string]time.Time),
+		sessions:    make(map[[32]byte]session),
+		sessionOf:   make(map[world.PlayerID][32]byte),
 	}, nil
+}
+
+// IssueTicket firma un ticket monouso per l'utente Discord userID (già
+// verificato da Discord), valido Config.TicketTTL. name è il nome da
+// mostrare sul token; viene ripulito e accorciato. Si può chiamare da
+// qualunque goroutine. Il ticket è un segreto: non va scritto nei log.
+func (s *Server) IssueTicket(userID, name string) (string, error) {
+	t, err := s.tickets.issue(userID, name, s.cfg.Now())
+	if err != nil {
+		return "", fmt.Errorf("ticket: %w", err)
+	}
+	return t, nil
 }
 
 // NewGMKey genera una chiave GM casuale. Non va mai scritta nei log.
@@ -306,39 +357,109 @@ func (s *Server) handleJoin(c *conn, h proto.Hello) *proto.Reject {
 		return &proto.Reject{Code: proto.CodeVersion,
 			Reason: fmt.Sprintf("versione del protocollo %d non supportata (attesa %d)", h.Proto, proto.Version)}
 	}
-	name, err := validName(h.Name)
-	if err != nil {
-		return &proto.Reject{Code: proto.CodeBadRequest, Reason: err.Error()}
-	}
+	now := s.cfg.Now()
+	s.purgeCredentials(now)
 
-	var pid world.PlayerID
-	role := world.RolePlayer
-	isNew := false
-	if h.GMKey != "" {
+	var (
+		pid     world.PlayerID
+		ident   string // identità per trovare o creare il giocatore
+		name    string
+		role    = world.RolePlayer
+		claims  ticketClaims
+		fresh   bool // rilasciare un nuovo token di sessione
+		resumed bool // rientro con token di sessione
+	)
+	switch {
+	case h.GMKey != "":
+		n, err := validName(h.Name)
+		if err != nil {
+			return &proto.Reject{Code: proto.CodeBadRequest, Reason: err.Error()}
+		}
 		if s.cfg.GMKey == "" || subtle.ConstantTimeCompare([]byte(h.GMKey), []byte(s.cfg.GMKey)) != 1 {
-			s.log.Warn("chiave GM non valida", "name", name)
+			s.log.Warn("chiave GM non valida", "name", n)
 			return &proto.Reject{Code: proto.CodeNotAllowed, Reason: "chiave GM non valida"}
 		}
-		pid, role = GMPlayerID, world.RoleGM
-	} else if id, ok := s.names[name]; ok {
-		pid = id
-	} else {
-		s.nextPlayer++
-		pid = world.PlayerID(fmt.Sprintf("p%d", s.nextPlayer))
-		isNew = true
+		pid, role, name = GMPlayerID, world.RoleGM, n
+	case h.Ticket != "":
+		cl, err := s.tickets.verify(h.Ticket, now)
+		if err == nil {
+			if _, used := s.usedTickets[cl.Nonce]; used {
+				err = errTicketUsed
+			}
+		}
+		if err != nil {
+			s.log.Warn("ticket rifiutato", "motivo", err)
+			return &proto.Reject{Code: proto.CodeBadTicket,
+				Reason: "invito non valido, scaduto o già usato: chiedine uno nuovo"}
+		}
+		claims, ident, name, fresh = cl, "discord:"+cl.UserID, cl.Name, true
+	case h.Session != "":
+		hash := sha256.Sum256([]byte(h.Session))
+		se, ok := s.sessions[hash]
+		if !ok || !now.Before(se.expires) {
+			s.log.Warn("token di sessione rifiutato")
+			return &proto.Reject{Code: proto.CodeBadSession,
+				Reason: "sessione scaduta o non valida: rientra con un nuovo invito"}
+		}
+		pid, name, resumed = se.player, s.playerNames[se.player], true
+	default:
+		if !s.cfg.AllowNameJoin {
+			return &proto.Reject{Code: proto.CodeNotAllowed,
+				Reason: "per entrare serve un invito dell'host"}
+		}
+		n, err := validName(h.Name)
+		if err != nil {
+			return &proto.Reject{Code: proto.CodeBadRequest, Reason: err.Error()}
+		}
+		ident, name = "name:"+n, n
+	}
+
+	isNew := false
+	if pid == "" {
+		if id, ok := s.idents[ident]; ok {
+			pid = id
+		} else {
+			s.nextPlayer++
+			pid = world.PlayerID(fmt.Sprintf("p%d", s.nextPlayer))
+			isNew = true
+		}
 	}
 	if _, busy := s.byPlayer[pid]; busy {
-		return &proto.Reject{Code: proto.CodeNameInUse, Reason: "nome già in uso in questa sessione"}
+		return &proto.Reject{Code: proto.CodeNameInUse, Reason: "giocatore già collegato in questa sessione"}
 	}
 
 	if isNew {
-		if _, err := s.spawnToken(pid); err != nil {
+		if _, err := s.spawnToken(pid, name); err != nil {
 			s.nextPlayer--
 			s.log.Error("impossibile piazzare il token", "name", name, "err", err)
 			return &proto.Reject{Code: proto.CodeInternal, Reason: "nessuna casella libera per il token"}
 		}
-		s.names[name] = pid
+		s.idents[ident] = pid
 	}
+	if h.Ticket != "" {
+		// Usato solo ora: un rifiuto temporaneo (già collegato) lascia
+		// valido il ticket per il nuovo tentativo.
+		s.usedTickets[claims.Nonce] = time.Unix(claims.Expires, 0)
+	}
+	s.playerNames[pid] = name
+
+	var token string
+	switch {
+	case fresh:
+		t, err := s.newSession(pid, now)
+		if err != nil {
+			s.log.Error("token di sessione", "err", err)
+			return &proto.Reject{Code: proto.CodeInternal, Reason: "errore interno"}
+		}
+		token = t
+	case resumed:
+		// Il token resta lo stesso (il client lo conserva): si allunga solo
+		// la scadenza. Cambiarlo qui renderebbe inutilizzabile il vecchio
+		// se il Welcome andasse perso.
+		hash := s.sessionOf[pid]
+		s.sessions[hash] = session{player: pid, expires: now.Add(s.cfg.SessionTTL)}
+	}
+
 	s.w.AddPlayer(pid, role)
 	// Gli altri vedono il nuovo token (se è in vista); la nebbia del nuovo
 	// giocatore è pronta per il Welcome.
@@ -355,12 +476,46 @@ func (s *Server) handleJoin(c *conn, h proto.Hello) *proto.Reject {
 		own = append(own, string(t.ID))
 	}
 	s.send(c, proto.Welcome{
-		PlayerID: string(pid),
-		Role:     roleString(role),
-		Tokens:   own,
-		Snapshot: s.snapshotFor(c),
+		PlayerID:     string(pid),
+		Name:         name,
+		Role:         roleString(role),
+		Tokens:       own,
+		SessionToken: token,
+		Snapshot:     s.snapshotFor(c),
 	})
 	return nil
+}
+
+// newSession rilascia un token di sessione per pid e revoca il precedente.
+func (s *Server) newSession(pid world.PlayerID, now time.Time) (string, error) {
+	tok, hash, err := newSecret()
+	if err != nil {
+		return "", err
+	}
+	if old, ok := s.sessionOf[pid]; ok {
+		delete(s.sessions, old)
+	}
+	s.sessions[hash] = session{player: pid, expires: now.Add(s.cfg.SessionTTL)}
+	s.sessionOf[pid] = hash
+	return tok, nil
+}
+
+// purgeCredentials dimentica i ticket usati ormai scaduti (non sarebbero
+// comunque accettati) e i token di sessione scaduti.
+func (s *Server) purgeCredentials(now time.Time) {
+	for n, exp := range s.usedTickets {
+		if !now.Before(exp) {
+			delete(s.usedTickets, n)
+		}
+	}
+	for h, se := range s.sessions {
+		if !now.Before(se.expires) {
+			delete(s.sessions, h)
+			if s.sessionOf[se.player] == h {
+				delete(s.sessionOf, se.player)
+			}
+		}
+	}
 }
 
 func (s *Server) emptyView() *view {
@@ -373,13 +528,13 @@ func (s *Server) emptyView() *view {
 	}
 }
 
-func (s *Server) spawnToken(pid world.PlayerID) (world.Token, error) {
+func (s *Server) spawnToken(pid world.PlayerID, name string) (world.Token, error) {
 	p, ok := s.w.FreeCellNear(s.cfg.Spawn)
 	if !ok {
 		return world.Token{}, errors.New("mappa piena")
 	}
 	t := world.Token{ID: world.TokenID("t-" + string(pid)), OwnerID: pid, Pos: p,
-		Speed: s.cfg.TokenSpeed, Vision: s.cfg.TokenVision}
+		Speed: s.cfg.TokenSpeed, Vision: s.cfg.TokenVision, Name: name}
 	if err := s.w.AddToken(t); err != nil {
 		return world.Token{}, fmt.Errorf("spawn: %w", err)
 	}
@@ -488,6 +643,7 @@ func tokenToProto(t world.Token) proto.Token {
 		Speed:   t.Speed,
 		Vision:  t.Vision,
 		Hidden:  t.Hidden,
+		Name:    t.Name,
 	}
 }
 

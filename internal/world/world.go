@@ -42,9 +42,10 @@ type Token struct {
 	ID      TokenID
 	OwnerID PlayerID
 	Pos     Pos
-	Speed   int  // caselle percorribili in un movimento
-	Vision  int  // raggio di visione in caselle
-	Hidden  bool // invisibile ai giocatori (solo il GM lo vede)
+	Speed   int    // caselle percorribili in un movimento
+	Vision  int    // raggio di visione in caselle
+	Hidden  bool   // invisibile ai giocatori (solo il GM lo vede)
+	Name    string // nome da mostrare (il giocatore proprietario); vuoto per i PNG
 }
 
 // Errori restituiti dalle operazioni sul mondo. Il server li traduce nel

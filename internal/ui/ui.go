@@ -305,14 +305,7 @@ func (g *Game) Draw(screen *ebiten.Image) {
 			vector.StrokeCircle(screen, cx, cy, r, 2, colOwnRing, true)
 		}
 		if px >= 24 {
-			label := t.OwnerID
-			if t.OwnerID == "gm" {
-				label = "PNG"
-			}
-			if t.Hidden {
-				label += " (n)"
-			}
-			ebitenutil.DebugPrintAt(screen, label, int(sx)+2, int(sy)+int(px)-16)
+			ebitenutil.DebugPrintAt(screen, tokenLabel(t), int(sx)+2, int(sy)+int(px)-16)
 		}
 	}
 

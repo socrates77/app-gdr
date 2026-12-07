@@ -61,9 +61,10 @@ go build -o gdr ./cmd/gdr
 
 ```sh
 # Master: avvia server e UI GM sulla porta 7777 (tutte le interfacce).
-# All'avvio stampa gli indirizzi LAN e l'impronta del certificato da
-# comunicare ai giocatori (il comando completo da copiare).
-./gdr --host :7777
+# Finché non c'è il bot Discord, per far entrare i giocatori serve
+# --dev-name-join; all'avvio l'host stampa il comando completo da copiare,
+# con indirizzi LAN e impronta del certificato.
+./gdr --host :7777 --dev-name-join
 
 # Giocatori, sulla stessa rete (l'impronta cambia a ogni avvio dell'host)
 ./gdr --join 192.168.1.10:7777 --fp <impronta> --name Alice
@@ -77,6 +78,7 @@ go build -o gdr ./cmd/gdr
 | `--fp impronta` | impronta del certificato dell'host, obbligatoria con `--join`: il client accetta solo quell'host |
 | `--name nome` | nome del giocatore; obbligatorio con `--join`, con `--host` è il nome del master (predefinito `Master`) |
 | `--no-ui` | con `--host`: solo server, senza finestra del master |
+| `--dev-name-join` | con `--host`: ammette i giocatori col solo nome, senza invito. Solo per sviluppo e prove: chiunque raggiunga l'host può entrare al posto di un altro |
 | `--log livello` | `debug`, `info` (predefinito), `warn`, `error` |
 | `--version` | stampa la versione ed esce |
 
@@ -180,8 +182,8 @@ sessione: il client verifica solo l'impronta SHA-256 (pinning). Messaggi JSON in
 
 | Direzione | Messaggio | Contenuto |
 | --- | --- | --- |
-| C → H | `hello` | versione protocollo, nome, chiave GM (solo UI del master) |
-| H → C | `welcome` | ID giocatore, ruolo, token controllati, snapshot |
+| C → H | `hello` | versione protocollo e una credenziale: `ticket` (invito), `session` (rientro), oppure `name` (UI del master con chiave GM, o ingresso di sviluppo) |
+| H → C | `welcome` | ID giocatore, nome, ruolo, token controllati, token di sessione, snapshot |
 | C → H | `intent` | una sola azione: `move_token`, `open_door`, `close_door`; per il master `lock_door`, `reveal_cells`, `create_token`, `set_hidden`, `view_as` |
 | H → C | `ack` / `reject` | esito dell'intent; `reject` ha `code` e `reason` |
 | H → C | `vision_delta` | caselle diventate visibili, non più visibili, dimenticate |
@@ -201,10 +203,12 @@ non bloccano il passaggio, solo la destinazione. Un giocatore muove solo i
 propri token e solo verso caselle che ha esplorato; il GM muove tutti i token;
 la velocità vale per entrambi.
 
-Identità in Fase 1: il nome. Rientrando con lo stesso nome si ritrovano lo
-stesso giocatore e lo stesso token; due connessioni attive con lo stesso nome
-non sono ammesse. Dalla Fase 3 il nome sarà sostituito da ticket firmati
-consegnati via Discord.
+Identità: un ticket firmato dall'host (Ed25519, monouso, valido 10 minuti,
+legato alla sessione e all'ID Discord) fa entrare il giocatore e gli dà un
+token di sessione per rientrare dopo una disconnessione. Rientrando si
+ritrovano lo stesso giocatore e lo stesso token; due connessioni attive per
+lo stesso giocatore non sono ammesse. Con `--dev-name-join` l'identità è il
+nome.
 
 ## Roadmap
 

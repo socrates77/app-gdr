@@ -21,7 +21,7 @@ func startTLSServer(t *testing.T) (string, netutil.SessionCert) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv, err := server.New(server.Config{World: w, GMKey: testGMKey, Spawn: world.Pos{X: 1, Y: 1}})
+	srv, err := server.New(server.Config{World: w, GMKey: testGMKey, Spawn: world.Pos{X: 1, Y: 1}, AllowNameJoin: true})
 	if err != nil {
 		t.Fatal(err)
 	}

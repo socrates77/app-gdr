@@ -154,7 +154,7 @@ func (o *oracle) update(t *testing.T) {
 	}
 }
 
-func (o *oracle) join(t *testing.T, pid world.PlayerID, role world.Role) {
+func (o *oracle) join(t *testing.T, pid world.PlayerID, role world.Role, name string) {
 	t.Helper()
 	if role == world.RolePlayer {
 		p, ok := o.w.FreeCellNear(o.spawn)
@@ -162,7 +162,7 @@ func (o *oracle) join(t *testing.T, pid world.PlayerID, role world.Role) {
 			t.Fatal("mappa piena")
 		}
 		tok := world.Token{ID: world.TokenID("t-" + string(pid)), OwnerID: pid, Pos: p,
-			Speed: DefaultTokenSpeed, Vision: DefaultTokenVision}
+			Speed: DefaultTokenSpeed, Vision: DefaultTokenVision, Name: name}
 		if err := o.w.AddToken(tok); err != nil {
 			t.Fatal(err)
 		}
@@ -324,7 +324,7 @@ func TestOracleNoLeak(t *testing.T) {
 
 func runOracle(t *testing.T, seed int64, group bool, steps int) {
 	spawn := world.Pos{X: 1, Y: 1}
-	srv, err := New(Config{World: randomMap(t, seed), GMKey: testGMKey, Spawn: spawn, GroupVision: group})
+	srv, err := New(Config{World: randomMap(t, seed), GMKey: testGMKey, Spawn: spawn, GroupVision: group, AllowNameJoin: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -357,7 +357,7 @@ func runOracle(t *testing.T, seed int64, group bool, steps int) {
 		{"Bob", "", "p2", world.RolePlayer},
 	} {
 		c, wel := join(t, url, a.name, a.key)
-		o.join(t, a.pid, a.role)
+		o.join(t, a.pid, a.role, a.name)
 		m := newModel(a.name)
 		if err := m.apply(wel); err != nil {
 			t.Fatal(err)
