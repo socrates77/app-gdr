@@ -156,112 +156,15 @@ Lo stato condiviso ha un numero di versione: se un client perde messaggi, chiede
   - **Linux:** un file `gdr-link.desktop` nascosto in `~/.local/share/applications` e `xdg-mime default`.
   - **macOS:** l'opzione risponde che non è ancora disponibile.
 - **Subentro al posto del socket locale.** Il documento prevedeva che una seconda istanza passasse il link alla prima tramite un socket locale. Decisione presa: niente socket. Ogni clic apre una finestra; sull'host, un ingresso con ticket o token di sessione di un giocatore già collegato *subentra* alla connessione vecchia. Quella connessione si chiude con il motivo WebSocket `replaced` (codice 1008) e il client vecchio si ferma con `ErrReplaced`, senza riprovare. Col solo nome (sviluppo) non si subentra e resta il rifiuto `name_in_use`. Il subentro risolve anche il rientro dopo una caduta di rete, che prima doveva aspettare che l'host si accorgesse della connessione morta.
-- **Token del bot.** Il comando `gdr --discord-setup` chiede il token da terminale senza mostrarlo (`golang.org/x/term`) e lo salva nel portachiavi di sistema (`go-keyring`).
+- **Indirizzi e UPnP (implementati).** `netutil.Candidates` compone gli indirizzi per gli inviti, al massimo 8, senza doppioni, in quest'ordine:
+  1. gli IPv6 globali della macchina (al massimo due, per via degli indirizzi temporanei);
+  2. gli indirizzi pubblici: quello indicato a mano con `--public host:porta` (anche un nome DNS, per chi ha aperto la porta da sé) e quello aperto con UPnP;
+  3. gli IPv4 della LAN.
 
-## Modello mappa e nebbia di guerra
+  Sono esclusi loopback, link-local e IPv6 locali (ULA). Se l'host ascolta su un indirizzo preciso, il candidato è solo quello, più l'eventuale `--public`, e UPnP non parte. Altrimenti, in background, così la finestra del master non aspetta:
+  - l'host cerca un router UPnP IGD con `goupnp` (WANIPConnection2, poi 1, poi WANPPPConnection1) per al massimo 10 secondi;
+  - apre la stessa porta TCP verso l'IP locale con cui raggiunge il router, con una scadenza di un'ora rinnovata ogni mezz'ora; se il router accetta solo mappature permanenti, ne usa una permanente;
+  - a fine sessione chiude la porta;
+  - se l'indirizzo esterno del router non è pubblico (doppio NAT, CGNAT), richiude subito la porta e lo scrive nel log.
 
-La nebbia si calcola solo sull'host e filtra ciò che viene spedito: il client non riceve mai la mappa completa, quindi non può svelarla.
-
-**Mappa sull'host (`World`)**
-
-- Griglia quadrata (esagonale in seguito), celle da 5 ft.
-- Sfondo diviso in chunk da 16×16 celle, ognuno con la sua immagine.
-- Muri e porte come segmenti sui bordi delle celle (porta: aperta/chiusa/chiusa a chiave).
-- Luci con raggio; zone buie dove serve scurovisione.
-- Token con proprietario, velocità, visione (raggio, scurovisione), flag nascosto.
-- Movimento: 8 direzioni, ogni passo costa 1; muri e porte non aperte sui bordi non si attraversano; un passo in diagonale è lecito solo se sono liberi entrambi i percorsi a L (caselle e bordi), così non si tagliano spigoli né di caselle bloccate né di muri. Gli altri token non bloccano il passaggio, solo la destinazione. Il GM muove tutti i token ma rispetta la velocità.
-- Porte: un giocatore apre o chiude una porta non chiusa a chiave solo con un proprio token in una delle due caselle accanto; solo il GM chiude a chiave o toglie la chiave.
-- Mappe in formato testuale a risoluzione doppia (`world.ParseMap`): caselle nelle posizioni dispari, bordi tra di loro.
-- Oggetti solo-master: PNG nascosti (Fase 2); note e trappole rimandate alla Fase 4.
-
-**Calcolo della visibilità**
-
-- Per ogni giocatore: unione del campo visivo dei suoi token (shadowcasting, bloccato dai muri, dalle porte non aperte e dalle caselle bloccate), intersecato con le zone illuminate. In Fase 2 è tutto illuminato: luci e scurovisione arrivano in Fase 4.
-- Shadowcasting simmetrico (se A vede B, B vede A) su una griglia fine con 4 punti per lato di casella: i muri sottili sono spessi un quarto di casella e il vano di una porta aperta è largo tre quarti. Una griglia doppia (2 punti) faceva delle porte delle feritoie da cui si vedeva solo la fila dritta. Raggio di visione circolare con soglia `dx²+dy² ≤ r²+r`; raggio predefinito 12.
-- Una casella bloccata è vista se lo è un suo lato privo di muri: la faccia di un muro dice che lì c'è un muro, non cosa c'è dietro.
-- Opzione "visione di gruppo": i giocatori condividono la vista.
-- Rivelazione manuale del master: pennello che apre o richiude aree, utile per mappe senza muri. Le caselle rivelate sono visibili a tutti i giocatori; richiudendole spariscono anche dalla memoria (chi le vede con un token continua a vederle).
-- Ricalcolo quando cambia qualcosa che conta: movimento di un token, porta, rivelazione manuale, token creato o nascosto, ingresso di un giocatore.
-- Ogni giocatore ha due bitset, `Visible` (ora) ed `Explored` (memoria), e la memoria dei bordi nell'ultimo stato visto; tutto sta in `internal/fog`, per giocatore, così sopravvive ai rientri.
-
-**Cosa riceve ciascuno**
-
-| Elemento | Master | Giocatore, cella visibile | Giocatore, cella esplorata | Giocatore, mai vista |
-| --- | --- | --- | --- | --- |
-| Sfondo | tutto | sì | sì, scurito | no |
-| Muri e porte | tutti | sì, stato attuale | ultimo stato visto | no |
-| Token | tutti | sì, tranne i nascosti | no (opzionale: "ultimo visto") | no |
-| Note e trappole | tutte | no | no | no |
-
-I propri token il giocatore li vede sempre. Visione e flag "nascosto" di un token li ricevono solo il master e il proprietario.
-
-**Vista locale del client**
-
-Il client tiene una copia locale con solo ciò che ha ricevuto e la disegna in tre toni (visibile, esplorato, nero). Zoom, pan, righello, griglia e note personali vivono solo sul client e si salvano in locale. Il master ha in più "vedi come giocatore X", che applica lo stesso filtro alla sua vista. Le caselle mai viste non risultano bloccate: il client non sa cosa c'è.
-
-## Struttura del progetto Go e librerie
-
-Un solo modulo e un solo binario; la UI del master si collega al server locale come un client con ruolo GM, così il codice di rete si collauda sempre. Versione minima di Go: 1.25, richiesta da Ebitengine v2.10.
-
-```text
-gdr/
-  cmd/gdr/            main: flag --host / --join, gestione schema gdr://
-  internal/bridge/    interfaccia Bridge
-    discordbot/       implementazione con discordgo
-  internal/server/    hub delle connessioni, sessioni, validazione intent
-  internal/client/    connessione, stato locale, riconnessione
-  internal/proto/     tipi dei messaggi e codifica
-  internal/world/     mappa, token, muri, luci, regole di movimento
-  internal/fog/       shadowcasting, bitset Visible/Explored, calcolo delta
-  internal/ui/        rendering mappa e pannelli
-  internal/store/     salvataggio campagne e mappe
-  internal/netutil/   UPnP, indirizzi candidati, certificati e pinning
-  internal/integration/ solo test: host e client veri su rete in memoria
-```
-
-| Area | Libreria | Note |
-| --- | --- | --- |
-| Bot Discord | `github.com/bwmarrin/discordgo` | slash command, bottoni, canali vocali |
-| Rendering mappa | `github.com/hajimehoshi/ebiten/v2` | 2D, Windows/macOS/Linux |
-| UI a pannelli | `github.com/ebitenui/ebitenui` | oppure Gio, se si preferisce una UI più classica; non usata in Fase 1 |
-| WebSocket | `github.com/coder/websocket` | contesti, zero dipendenze |
-| UPnP / NAT-PMP | `github.com/huin/goupnp` | apertura porta automatica |
-| Persistenza | `modernc.org/sqlite` | SQLite in Go puro, niente cgo |
-| Segreti | `github.com/zalando/go-keyring` | token del bot nel portachiavi di sistema |
-| Terminale | `golang.org/x/term` | lettura del token del bot senza mostrarlo |
-| Ticket firmati | `crypto/ed25519` (stdlib) | firma e verifica dei ticket |
-
-Rilasci: a ogni tag `vX.Y.Z` (Semantic Versioning) una GitHub Action su un runner Linux esegue i controlli (con le librerie X11/OpenGL che servono a compilare Ebitengine su Linux) e costruisce gli eseguibili per macOS e Windows senza cgo: Ebitengine li supporta entrambi tramite `purego`. Le due versioni per Mac (arm64 e x86-64) si uniscono in un eseguibile universale con `internal/tools/makefat`, che scrive lo stesso formato di `lipo -create` usando solo la libreria standard. Poi l'action crea la GitHub Release con le note di `CHANGELOG.md`. Usa solo le action ufficiali `actions/checkout` e `actions/setup-go`, fissate a un commit, e la CLI `gh` del runner. Gli eseguibili non sono firmati: firma e notarizzazione (e il pacchetto `.app` che serve allo schema `gdr://` su macOS) restano da fare.
-
-Schema URI: `gdr --register-scheme` registra `gdr://` (registro di Windows, `.desktop` su Linux; `Info.plist` su macOS dalla Fase 4, insieme al pacchetto `.app` firmato). Se l'app è già aperta, il clic apre una seconda finestra che subentra alla prima (vedi Fase 3).
-
-## Sicurezza, rischi e roadmap
-
-**Sicurezza**
-
-- Ticket monouso firmati Ed25519, legati a ID Discord e sessione, scadenza breve.
-- Pinning del certificato: il client accetta solo l'impronta ricevuta da Discord.
-- Ogni intent è validato sull'host (proprietà del token, distanza, muri); limiti di frequenza per connessione.
-- Token del bot mai nel codice né in chiaro su disco.
-
-| Rischio | Impatto | Mitigazione |
-| --- | --- | --- |
-| Host dietro NAT rigido / CGNAT | giocatori non si collegano | IPv6, UPnP, guida al port forwarding; relay centrale in fase 4 |
-| Configurazione del bot per ogni master | attrito iniziale | procedura guidata nell'app; bot centrale in fase 4 |
-| Mappe grandi | caricamento lento | chunk inviati solo quando scoperti, cache sul client |
-| Limiti di frequenza dell'API Discord | bot rallentato | Discord usato solo per bootstrap e voce, mai per lo stato di gioco |
-| Approvazione Social SDK | ritardo dell'opzione B | B resta opzionale dietro `Bridge` |
-
-**Roadmap**
-
-1. **Fase 1 – rete in LAN:** host e client, mappa a griglia, token, movimento autoritativo, connessione manuale con indirizzo.
-2. **Fase 2 – nebbia (completata):** muri e porte, shadowcasting, Visible/Explored, chunk, rivelazione manuale, "vedi come giocatore", PNG nascosti.
-3. **Fase 3 – Discord:** bot incorporato, bottone Unisciti, ticket, schema `gdr://`, canale vocale, UPnP.
-4. **Fase 4 – rifinitura:** luci e scurovisione, immagini di sfondo per chunk, note e trappole del master, tiri inoltrati su Discord, salvataggi di campagna, relay o bot centrale, valutazione Social SDK.
-
-**Fonti**
-
-- [Discord Social SDK – Communication features](https://docs.discord.com/developers/discord-social-sdk/core-concepts/communication-features)
-- [Discord Social SDK – Managing lobbies](https://docs.discord.com/developers/discord-social-sdk/development-guides/managing-lobbies)
-- [Discord Social SDK – Managing voice chat](https://docs.discord.com/developers/discord-social-sdk/development-guides/managing-voice-chat)
-- [DiscordGo](https://github.com/bwmarrin/discordgo)
+  UPnP si disattiva con `--no-upnp`. NAT-PMP non c'è: `goupnp` fa solo UPnP e servirebbe un'altra libreria. Lo valuteremo se qualche router lo richiede. Gli indirizzi correnti sono in `hostAddrs`, leggibile da altre goroutine: li userà il passo successivo per comporre i link.

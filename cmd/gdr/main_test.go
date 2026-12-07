@@ -3,6 +3,7 @@ package main
 import (
 	"io"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -88,6 +89,10 @@ func TestParseFlags(t *testing.T) {
 		{"join con impronta malformata", []string{"--join", "192.168.1.10:7777", "--fp", "abc", "--name", "Alice"}, true, ""},
 		{"host per sviluppo", []string{"--host", ":7777", "--dev-name-join"}, false, defaultGMName},
 		{"dev-name-join con join", []string{"--join", "a:1", "--fp", testFP, "--name", "A", "--dev-name-join"}, true, ""},
+		{"host con pubblico", []string{"--host", ":7777", "--public", "gioco.example:7777", "--no-upnp"}, false, defaultGMName},
+		{"pubblico senza porta", []string{"--host", ":7777", "--public", "gioco.example"}, true, ""},
+		{"pubblico con join", []string{"--join", "a:1", "--fp", testFP, "--name", "A", "--public", "x:1"}, true, ""},
+		{"no-upnp con join", []string{"--join", "a:1", "--fp", testFP, "--name", "A", "--no-upnp"}, true, ""},
 		{"host con impronta", []string{"--host", ":7777", "--fp", testFP}, true, ""},
 		{"nessuna modalità", nil, true, ""},
 		{"entrambe", []string{"--host", ":7777", "--join", "a:1", "--name", "x"}, true, ""},
@@ -150,16 +155,23 @@ func TestLocalDialHost(t *testing.T) {
 }
 
 func TestJoinAddrs(t *testing.T) {
-	if got := joinAddrs("127.0.0.1:7777", 7777); len(got) != 1 || got[0] != "127.0.0.1:7777" {
+	if got := joinAddrs("127.0.0.1:7777", 7777, nil); len(got) != 1 || got[0] != "127.0.0.1:7777" {
 		t.Errorf("loopback: %v", got)
 	}
-	if got := joinAddrs("192.168.1.10:7777", 7777); len(got) != 1 || got[0] != "192.168.1.10:7777" {
+	if got := joinAddrs("192.168.1.10:7777", 7777, nil); len(got) != 1 || got[0] != "192.168.1.10:7777" {
 		t.Errorf("indirizzo specifico: %v", got)
 	}
-	for _, a := range joinAddrs(":7777", 7777) {
-		if strings.HasPrefix(a, "127.") {
+	if got := joinAddrs("192.168.1.10:7777", 7777, []string{"gioco.example:7777"}); len(got) != 2 || got[1] != "gioco.example:7777" {
+		t.Errorf("indirizzo specifico e pubblico: %v", got)
+	}
+	all := joinAddrs(":7777", 7777, []string{"gioco.example:7777"})
+	for _, a := range all {
+		if strings.HasPrefix(a, "127.") || strings.HasPrefix(a, "[::1]") {
 			t.Errorf("tutte le interfacce: elencato il loopback %s", a)
 		}
+	}
+	if !slices.Contains(all, "gioco.example:7777") {
+		t.Errorf("manca l'indirizzo pubblico: %v", all)
 	}
 }
 
