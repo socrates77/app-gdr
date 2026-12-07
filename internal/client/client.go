@@ -37,9 +37,14 @@ const CodeNotConnected = "not_connected"
 // ErrRejected indica che l'host ha rifiutato l'ingresso in modo definitivo.
 var ErrRejected = errors.New("ingresso rifiutato dall'host")
 
+// ErrReplaced indica che lo stesso giocatore è entrato da un'altra finestra
+// (o un altro computer): questa connessione è stata chiusa dall'host.
+var ErrReplaced = errors.New("sei entrato nella partita da un'altra finestra")
+
 // Config configura il client.
 type Config struct {
 	URL          string       // es. wss://192.168.1.10:7777/ws (vedi URLFromAddr)
+	URLs         []string     // in alternativa a URL: indirizzi dello stesso host, provati in parallelo
 	Fingerprint  string       // impronta del certificato dell'host; obbligatoria con wss://
 	Ticket       string       // invito dell'host; in alternativa a Name
 	Name         string       // UI del master (con GMKey) o host che ammette l'ingresso col nome
@@ -111,14 +116,25 @@ func URLFromAddr(addr string) (string, error) {
 // cfg.Fingerprint (pinning). Gli URL ws:// in chiaro restano per i test dei
 // package server e client.
 func New(cfg Config) (*Client, error) {
-	if cfg.URL == "" {
+	if cfg.URL != "" {
+		cfg.URLs = append([]string{cfg.URL}, cfg.URLs...)
+		cfg.URL = ""
+	}
+	if len(cfg.URLs) == 0 {
 		return nil, errors.New("client: URL mancante")
 	}
-	u, err := url.Parse(cfg.URL)
-	if err != nil {
-		return nil, fmt.Errorf("client: URL: %w", err)
+	scheme := ""
+	for _, raw := range cfg.URLs {
+		u, err := url.Parse(raw)
+		if err != nil {
+			return nil, fmt.Errorf("client: URL: %w", err)
+		}
+		if scheme != "" && u.Scheme != scheme {
+			return nil, errors.New("client: URL con schemi diversi")
+		}
+		scheme = u.Scheme
 	}
-	switch u.Scheme {
+	switch scheme {
 	case "wss":
 		if cfg.Fingerprint == "" {
 			return nil, errors.New("client: manca l'impronta del certificato dell'host")
@@ -133,7 +149,7 @@ func New(cfg Config) (*Client, error) {
 			return nil, errors.New("client: impronta indicata ma URL senza TLS")
 		}
 	default:
-		return nil, fmt.Errorf("client: schema %q non supportato", u.Scheme)
+		return nil, fmt.Errorf("client: schema %q non supportato", scheme)
 	}
 	hasName := strings.TrimSpace(cfg.Name) != ""
 	switch {
@@ -235,8 +251,9 @@ func (c *Client) do(cmd command) {
 // Run tiene viva la connessione finché ctx non viene annullato, ricollegandosi
 // con backoff. Restituisce un errore che avvolge ErrRejected se l'host
 // rifiuta l'ingresso in modo definitivo (chiave GM, versione, nome non
-// valido), oppure netutil.ErrPinMismatch se il certificato dell'host non ha
-// l'impronta attesa: in entrambi i casi riprovare non serve.
+// valido, invito usato), ErrReplaced se il giocatore è entrato da un'altra
+// finestra, oppure netutil.ErrPinMismatch se il certificato dell'host non ha
+// l'impronta attesa: in questi casi riprovare non serve.
 func (c *Client) Run(ctx context.Context) error {
 	backoff := c.cfg.BackoffMin
 	for {
@@ -244,7 +261,7 @@ func (c *Client) Run(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return nil
 		}
-		if errors.Is(err, ErrRejected) || errors.Is(err, netutil.ErrPinMismatch) {
+		if errors.Is(err, ErrRejected) || errors.Is(err, ErrReplaced) || errors.Is(err, netutil.ErrPinMismatch) {
 			return err
 		}
 		if welcomed {
@@ -302,9 +319,7 @@ func (c *Client) session(ctx context.Context) (welcomed bool, err error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	dctx, dcancel := context.WithTimeout(ctx, c.cfg.DialTimeout)
-	ws, _, err := websocket.Dial(dctx, c.cfg.URL, &websocket.DialOptions{HTTPClient: c.cfg.HTTPClient})
-	dcancel()
+	ws, err := c.dial(ctx)
 	if err != nil {
 		return false, fmt.Errorf("dial: %w", err)
 	}
@@ -358,7 +373,7 @@ func (c *Client) session(ctx context.Context) (welcomed bool, err error) {
 			ws.Close(websocket.StatusNormalClosure, "")
 			return true, ctx.Err()
 		case err := <-readErr:
-			return true, err
+			return true, replacedErr(err)
 		case <-ping.C:
 			if _, err := write(proto.Ping{Nonce: time.Now().UnixNano()}); err != nil {
 				return true, err
@@ -414,6 +429,72 @@ func (c *Client) session(ctx context.Context) (welcomed bool, err error) {
 			}
 		}
 	}
+}
+
+// replacedErr trasforma la chiusura "replaced" dell'host in ErrReplaced.
+func replacedErr(err error) error {
+	var ce websocket.CloseError
+	if errors.As(err, &ce) && ce.Reason == proto.CodeReplaced {
+		return fmt.Errorf("%w: %w", ErrReplaced, err)
+	}
+	return err
+}
+
+// dial prova tutti gli URL in parallelo e tiene la prima connessione
+// riuscita; le altre vengono annullate o chiuse. Il pinning garantisce che
+// qualunque indirizzo risponda sia l'host giusto. Restituisce
+// netutil.ErrPinMismatch solo se tutti gli indirizzi hanno presentato un
+// certificato sbagliato: uno solo potrebbe essere un'altra macchina sulla
+// stessa rete.
+func (c *Client) dial(ctx context.Context) (*websocket.Conn, error) {
+	dctx, cancel := context.WithTimeout(ctx, c.cfg.DialTimeout)
+	defer cancel()
+	type result struct {
+		ws  *websocket.Conn
+		url string
+		err error
+	}
+	results := make(chan result, len(c.cfg.URLs))
+	for _, u := range c.cfg.URLs {
+		go func() {
+			ws, _, err := websocket.Dial(dctx, u, &websocket.DialOptions{HTTPClient: c.cfg.HTTPClient})
+			results <- result{ws, u, err}
+		}()
+	}
+	var (
+		win  *websocket.Conn
+		errs []error
+		pin  int
+	)
+	for range c.cfg.URLs {
+		r := <-results
+		switch {
+		case r.err == nil && win == nil:
+			win = r.ws
+			c.log.Debug("collegato", "url", r.url)
+			cancel() // gli altri tentativi non servono più
+		case r.err == nil:
+			r.ws.CloseNow()
+		default:
+			if errors.Is(r.err, netutil.ErrPinMismatch) {
+				pin++
+			}
+			errs = append(errs, fmt.Errorf("%s: %w", r.url, r.err))
+		}
+	}
+	switch {
+	case win != nil:
+		return win, nil
+	case pin == len(c.cfg.URLs):
+		return nil, errors.Join(errs...)
+	}
+	// Qualche indirizzo ha risposto con un altro certificato ma non tutti:
+	// l'errore non deve risultare definitivo.
+	msgs := make([]string, len(errs))
+	for i, e := range errs {
+		msgs[i] = e.Error()
+	}
+	return nil, errors.New(strings.Join(msgs, "; "))
 }
 
 // hello sceglie la credenziale: il token di sessione se c'è, altrimenti il

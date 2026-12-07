@@ -150,6 +150,12 @@ Lo stato condiviso ha un numero di versione: se un client perde messaggi, chiede
 - **Ingresso senza Discord.** L'ingresso col solo nome resta disponibile solo dietro un'opzione esplicita per lo sviluppo (`--dev-name-join` sull'host); il percorso normale è con ticket o token di sessione.
 - **Ammissione dei giocatori.** Al primo **Unisciti** di un utente sconosciuto, il bot scrive nel canale "X chiede di entrare" con i bottoni Approva e Rifiuta, che solo il master può usare. Chi viene approvato resta nella lista dei giocatori per le sessioni successive.
 - **Schema `gdr://` su macOS rimandato alla Fase 4.** Su Mac il link arriva come evento Cocoa e serve un pacchetto `.app` firmato. In Fase 3 lo schema si registra su Windows e Linux; su Mac si usa `gdr "gdr://…"` da terminale.
+- **Link d'invito (implementato).** Il formato è `gdr://join?addr=…&addr=…&fp=…&ticket=…`, con da 1 a 8 indirizzi `host:porta`, l'impronta e il ticket; il link è lungo al massimo 4096 caratteri. `netutil.JoinLink` lo compone e lo valida. Il link contiene il ticket, quindi non va nei log e gli errori di lettura non lo ripetono. `gdr <link>` apre la partita: è il comando che il sistema esegue al clic. Il client prova tutti gli indirizzi in parallelo e tiene la prima connessione riuscita. Grazie al pinning, chi risponde è per forza l'host giusto. L'errore è definitivo solo se *tutti* gli indirizzi presentano un certificato sbagliato: uno solo potrebbe essere un'altra macchina della LAN.
+- **Registrazione dello schema.** Avviene con `gdr --register-scheme`, che lega i link all'eseguibile da cui si lancia; `--unregister-scheme` la toglie.
+  - **Windows:** tre chiavi in `HKCU\Software\Classes\gdr`, scritte con `reg.exe`, senza permessi di amministratore né dipendenze in più.
+  - **Linux:** un file `gdr-link.desktop` nascosto in `~/.local/share/applications` e `xdg-mime default`.
+  - **macOS:** l'opzione risponde che non è ancora disponibile.
+- **Subentro al posto del socket locale.** Il documento prevedeva che una seconda istanza passasse il link alla prima tramite un socket locale. Decisione presa: niente socket. Ogni clic apre una finestra; sull'host, un ingresso con ticket o token di sessione di un giocatore già collegato *subentra* alla connessione vecchia. Quella connessione si chiude con il motivo WebSocket `replaced` (codice 1008) e il client vecchio si ferma con `ErrReplaced`, senza riprovare. Col solo nome (sviluppo) non si subentra e resta il rifiuto `name_in_use`. Il subentro risolve anche il rientro dopo una caduta di rete, che prima doveva aspettare che l'host si accorgesse della connessione morta.
 - **Token del bot.** Il comando `gdr --discord-setup` chiede il token da terminale senza mostrarlo (`golang.org/x/term`) e lo salva nel portachiavi di sistema (`go-keyring`).
 
 ## Modello mappa e nebbia di guerra
@@ -227,7 +233,7 @@ gdr/
 
 Rilasci: a ogni tag `vX.Y.Z` (Semantic Versioning) una GitHub Action su un runner Linux esegue i controlli (con le librerie X11/OpenGL che servono a compilare Ebitengine su Linux) e costruisce gli eseguibili per macOS e Windows senza cgo: Ebitengine li supporta entrambi tramite `purego`. Le due versioni per Mac (arm64 e x86-64) si uniscono in un eseguibile universale con `internal/tools/makefat`, che scrive lo stesso formato di `lipo -create` usando solo la libreria standard. Poi l'action crea la GitHub Release con le note di `CHANGELOG.md`. Usa solo le action ufficiali `actions/checkout` e `actions/setup-go`, fissate a un commit, e la CLI `gh` del runner. Gli eseguibili non sono firmati: firma e notarizzazione (e il pacchetto `.app` che serve allo schema `gdr://` su macOS) restano da fare.
 
-Schema URI: l'installer registra `gdr://` (registro di Windows, `.desktop` su Linux, `Info.plist` su macOS; su macOS dalla Fase 4, insieme al pacchetto `.app` firmato). Se l'app è già aperta, la seconda istanza passa il link alla prima tramite un socket locale.
+Schema URI: `gdr --register-scheme` registra `gdr://` (registro di Windows, `.desktop` su Linux; `Info.plist` su macOS dalla Fase 4, insieme al pacchetto `.app` firmato). Se l'app è già aperta, il clic apre una seconda finestra che subentra alla prima (vedi Fase 3).
 
 ## Sicurezza, rischi e roadmap
 

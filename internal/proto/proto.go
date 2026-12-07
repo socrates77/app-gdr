@@ -73,7 +73,10 @@ const (
 	CodeVersion     = "protocol_version"
 	CodeBadTicket   = "bad_ticket"  // ticket non valido, scaduto o già usato
 	CodeBadSession  = "bad_session" // token di sessione non valido o scaduto
-	CodeInternal    = "internal"
+	// CodeReplaced è il motivo di chiusura del WebSocket (non un Reject)
+	// quando lo stesso giocatore entra da un'altra connessione.
+	CodeReplaced = "replaced"
+	CodeInternal = "internal"
 )
 
 // Errori di decodifica.
