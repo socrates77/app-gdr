@@ -140,7 +140,7 @@ Lo stato condiviso ha un numero di versione: se un client perde messaggi, chiede
 - **Chunk.** I chunk da 16×16 sono per ora solo l'unità con cui `RevealChunks` raggruppa il terreno appena scoperto (caselle, caselle bloccate, bordi); le immagini di sfondo per chunk sono rimandate alla Fase 4. `RevealChunks` porta anche i bordi visibili che cambiano (una porta aperta o chiusa) e, in `Cleared`, quelli spariti o dimenticati.
 - **Risposte che non rivelano.** Un giocatore muove solo verso caselle che ha esplorato e agisce solo su porte che conosce; muovere un token altrui o inesistente dà lo stesso rifiuto; una destinazione occupata da un token che non vede dà un generico "movimento non possibile". Il percorso è però calcolato sulla mappa vera (vedi `docs/PROGRESS.md`).
 
-**Fase 3 (in corso).** Decisioni prese all'avvio della fase:
+**Fase 3 (implementata).** Decisioni prese durante la fase:
 
 - **TLS con pinning (implementato).** A ogni avvio l'host genera in `internal/netutil` una chiave ECDSA P-256 e un certificato autofirmato valido 30 giorni, e serve il WebSocket solo su TLS 1.3 (`wss://…/ws`). L'impronta `fp` è lo SHA-256 del certificato in forma DER, scritto in base64url senza padding (43 caratteri). Il client salta la verifica di catena e nome e accetta solo quell'impronta, confrontata in tempo costante a ogni handshake. Un'impronta diversa è un errore definitivo (`netutil.ErrPinMismatch`): il client non riprova. L'impronta non è un segreto e può comparire nei log. Anche la UI del master si collega in `wss://` sul loopback. Gli URL `ws://` in chiaro restano solo per i test dei package `server` e `client`. Fino all'arrivo dei link `gdr://`, il giocatore la passa a mano con `--join … --fp …`.
 - **Ticket e token di sessione (implementati).** Protocollo versione 2. L'`Hello` porta esattamente una credenziale: `ticket`, `session`, oppure `name`. Il nome vale per la UI del master, sempre insieme alla chiave GM, o per i giocatori solo con l'opzione di sviluppo.
@@ -279,7 +279,7 @@ Schema URI: `gdr --register-scheme` registra `gdr://` (registro di Windows, `.de
 
 1. **Fase 1 – rete in LAN:** host e client, mappa a griglia, token, movimento autoritativo, connessione manuale con indirizzo.
 2. **Fase 2 – nebbia (completata):** muri e porte, shadowcasting, Visible/Explored, chunk, rivelazione manuale, "vedi come giocatore", PNG nascosti.
-3. **Fase 3 – Discord:** bot incorporato, bottone Unisciti, ticket, schema `gdr://`, canale vocale, UPnP.
+3. **Fase 3 – Discord (completata):** bot incorporato, bottone Unisciti, ticket, schema `gdr://`, canale vocale, UPnP.
 4. **Fase 4 – rifinitura:** luci e scurovisione, immagini di sfondo per chunk, note e trappole del master, tiri inoltrati su Discord, salvataggi di campagna, relay o bot centrale, valutazione Social SDK.
 
 **Fonti**

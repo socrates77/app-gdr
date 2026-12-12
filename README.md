@@ -3,13 +3,13 @@
 App desktop in Go per giocare di ruolo su mappe a griglia. Il master avvia
 l'app in modalità **host** e fa da server autoritativo; i giocatori la
 avviano in modalità **client** e si collegano direttamente all'host.
-Discord (dalla Fase 3) servirà solo per l'ingresso nella sessione e per la
-voce: lo stato di gioco viaggia sempre sul collegamento diretto host↔client.
+Discord serve solo per l'ingresso nella sessione e per la voce: lo stato di
+gioco viaggia sempre sul collegamento diretto host↔client, cifrato.
 
-> **Stato:** versione 0.2.0, Fase 2 – nebbia completata. Prova a mano, punti
+> **Stato:** versione 0.3.0, Fase 3 – Discord completata. Prova a mano, punti
 > aperti e avanzamento in [`docs/PROGRESS.md`](docs/PROGRESS.md); modifiche
-> versione per versione in [`CHANGELOG.md`](CHANGELOG.md); prossima: Fase 3 –
-> Discord (vedi [Roadmap](#roadmap)).
+> versione per versione in [`CHANGELOG.md`](CHANGELOG.md); prossima: Fase 4 –
+> rifinitura (vedi [Roadmap](#roadmap)).
 
 ## Principi
 
@@ -257,7 +257,7 @@ l'identità è il nome e non si subentra.
    autoritativo, connessione manuale con indirizzo.
 2. **Nebbia** ✅ – muri e porte, shadowcasting, Visible/Explored, chunk,
    rivelazione manuale, "vedi come giocatore".
-3. **Discord** – bot incorporato, bottone Unisciti, ticket, schema `gdr://`,
+3. **Discord** ✅ – bot incorporato, bottone Unisciti, ticket, schema `gdr://`,
    canale vocale, UPnP, TLS con pinning.
 4. **Rifinitura** – luci e scurovisione, sfondi per chunk, note e trappole,
    tiri su Discord, salvataggi, relay o bot centrale.
@@ -267,6 +267,13 @@ Il documento di riferimento per il design è
 
 ## Sicurezza
 
-Fino alla Fase 3 la connessione è **in chiaro e senza autenticazione** (solo nome):
-usala solo su una rete fidata. TLS con pinning del certificato e ticket
-firmati arrivano in Fase 3.
+La connessione è cifrata con TLS 1.3 e il client accetta solo il
+certificato con l'impronta scritta nell'invito: nessuno sulla rete può
+leggere o alterare il traffico, né fingersi l'host. Si entra con un ticket
+firmato dall'host, monouso e valido 10 minuti, poi con un token di sessione;
+il link d'invito non va condiviso, perché chi lo apre entra al posto del
+giocatore. Il token del bot Discord sta nel portachiavi del sistema. Ogni
+connessione ha un limite di frequenza dei messaggi.
+
+Le opzioni `--dev-name-join` e `--dev-invites` sono solo per le prove: con
+la prima chiunque raggiunga l'host può entrare al posto di un altro.
