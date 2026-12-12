@@ -9,6 +9,10 @@ della roadmap porta una nuova versione minor.
 
 ## [Unreleased]
 
+### Changed
+
+- La versione in sviluppo è `0.4.0-dev`: inizia la Fase 4 (rifinitura).
+
 ## [0.3.0] - 2026-12-12
 
 ### Added
