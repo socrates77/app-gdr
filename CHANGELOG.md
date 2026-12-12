@@ -9,6 +9,8 @@ della roadmap porta una nuova versione minor.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-12
+
 ### Added
 
 - `gdr --version` stampa la versione dell'app; host e client la scrivono nel
@@ -42,8 +44,8 @@ della roadmap porta una nuova versione minor.
   partita è aperta e la richiude all'uscita; disattivabile con `--no-upnp`.
 - Indirizzi per gli inviti: IPv6 globali, indirizzo pubblico (da UPnP o
   indicato con `--public host:porta`) e indirizzi della rete locale.
-- Interfaccia `Bridge` per il servizio che fa entrare i giocatori (il bot
-  Discord, in arrivo): a ogni richiesta l'host risponde con un link
+- Interfaccia `Bridge` per il servizio che fa entrare i giocatori: a ogni
+  richiesta l'host risponde con un link
   d'invito con gli indirizzi correnti, l'impronta e un ticket nuovo.
 - Bot Discord incorporato nell'host: pubblica la sessione con il bottone
   **Unisciti**, crea e alla fine cancella il canale vocale, manda a ogni
@@ -168,6 +170,7 @@ Fase 1 – rete in LAN.
 - Finestra di gioco: selezione e movimento con due clic, zoom con la rotella,
   pan col tasto destro, messaggi per rifiuti e disconnessioni.
 
-[unreleased]: https://github.com/socrates77/app-gdr/compare/v0.2.0...HEAD
+[unreleased]: https://github.com/socrates77/app-gdr/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/socrates77/app-gdr/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/socrates77/app-gdr/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/socrates77/app-gdr/releases/tag/v0.1.0

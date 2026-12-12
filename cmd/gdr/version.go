@@ -6,4 +6,4 @@ package main
 // preparazione. Si può impostare in compilazione con
 //
 //	go build -ldflags "-X main.version=0.3.0" ./cmd/gdr
-var version = "0.3.0-dev"
+var version = "0.3.0"

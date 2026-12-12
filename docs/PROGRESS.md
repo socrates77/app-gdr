@@ -1,5 +1,109 @@
 # Avanzamento
 
+## Fase 3 – Discord ✅
+
+Obiettivo: un giocatore entra con il bottone **Unisciti** su Discord e un
+link d'invito, su una connessione cifrata e verificata; l'host si fa
+raggiungere da Internet da solo quando il router lo permette. Discord serve
+solo per l'ingresso e la voce, mai per lo stato di gioco.
+
+### Cosa è stato fatto
+
+| Package | Contenuto |
+| --- | --- |
+| `internal/netutil` | Certificato di sessione ECDSA autofirmato e pinning dell'impronta SHA-256 (TLS 1.3); link `gdr://join?addr=…&fp=…&ticket=…`; indirizzi candidati (IPv6 globali, pubblici, LAN); porta sul router con UPnP IGD (`goupnp`), rinnovata e richiusa all'uscita, scartata con doppio NAT o CGNAT. |
+| `internal/proto` | Protocollo versione 2: `Hello` con ticket, token di sessione o nome; `Welcome` con nome e token di sessione; nome sui token; codici `bad_ticket`, `bad_session`, `rate_limited`; motivo di chiusura `replaced`. |
+| `internal/server` | Ticket Ed25519 monouso (10 minuti, legati a sessione e utente); token di sessione (solo hash sull'host, 24 ore dall'ultimo ingresso); identità per ID Discord, mai inviata ai client; subentro della connessione nuova sulla vecchia; ingresso col nome solo con `AllowNameJoin`; limite di frequenza per connessione. |
+| `internal/client` | TLS con pinning; prova di tutti gli indirizzi in parallelo; ticket, poi token di sessione per i rientri; errori definitivi (impronta sbagliata ovunque, ticket o sessione non validi, subentro). |
+| `internal/bridge` | Interfaccia `Bridge` e `Run`, che a ogni richiesta risponde con un link (indirizzi correnti, impronta, ticket nuovo); `Console` per gli inviti dal terminale. |
+| `internal/bridge/discordbot` | Bot `discordgo` (solo intent `Guilds`): sessione con Unisciti, canale vocale, invito in un messaggio effimero da copiare, approvazione del master per i nuovi (ricordata in `discord.json`), 10 secondi tra due richieste dello stesso utente. |
+| `internal/ui` | Nomi dei giocatori sui token. |
+| `cmd/gdr` | Host su TLS; link come argomento; `--register-scheme`/`--unregister-scheme` (Windows, Linux); `--public`, `--no-upnp`; `--discord-setup` (token nel portachiavi); `--dev-invites`, `--dev-name-join`. |
+| `docs/DISCORD.md` | Guida per creare applicazione e bot e configurarli. |
+
+Test (`go test -race ./...`):
+
+- `netutil`: certificato e impronta, pinning giusto e sbagliato, link
+  (andata e ritorno, 20 casi di link non validi, ticket mai negli errori),
+  UPnP con un router finto (rinnovi, ripiego permanente, chiusura, doppio
+  NAT), indirizzi candidati;
+- `server`: ticket (firma, scadenza, riuso, sessione sbagliata), token di
+  sessione (rientro, revoca, scadenza), subentro, ingresso col nome
+  disattivato, nomi sui token solo se visibili, nessun segreto nei log,
+  limite di frequenza (rifiuto e chiusura);
+- `client`: TLS con impronta giusta e sbagliata, indirizzi in parallelo
+  con indirizzi morti, ticket poi sessione, ticket usato definitivo, seconda
+  finestra che chiude la prima;
+- `bridge` e `discordbot`: `Run` con un bridge finto, console, bot con
+  un'API Discord finta (Unisciti, approvazione solo del master, rifiuto,
+  bottoni vecchi, intervallo tra richieste, menzioni bloccate, chiusura),
+  configurazione su file, URL con il token dell'interazione tolto dagli
+  errori;
+- `cmd/gdr`: dal nome nel terminale al link al giocatore che entra, su un
+  host TLS vero; registrazione dello schema (file `.desktop` verificato in
+  un container Linux); controlli di `--discord-setup` con un'API finta.
+
+### Come provarlo a mano
+
+```sh
+go build -o gdr ./cmd/gdr
+```
+
+**Con Discord** (una volta: [docs/DISCORD.md](DISCORD.md), poi
+`./gdr --discord-setup`):
+
+1. `./gdr --host :7777`: nel canale compare "Sessione aperta" con
+   **Unisciti** e nasce il canale vocale; nel log, "bot Discord collegato".
+2. Il master preme **Unisciti**: riceve, visibile solo a lui, il link da
+   copiare. Un secondo clic entro 10 secondi: "aspetta qualche secondo".
+3. Con un altro account, **Unisciti**: nel canale "X chiede di entrare" con
+   Approva e Rifiuta. Il secondo account non può premerli; il master
+   approva, il giocatore preme di nuovo e riceve il link.
+4. Il giocatore apre il link (Win+R su Windows dopo
+   `gdr --register-scheme`, `xdg-open` su Linux, `./gdr "…"` su Mac) ed
+   entra col suo nome Discord sul token. Riaprendo lo stesso link: rifiutato
+   (monouso).
+5. Chiudendo l'host il bottone sparisce e il canale vocale viene cancellato;
+   riavviandolo, il giocatore approvato entra senza nuova approvazione.
+
+**Senza Discord:** `./gdr --host :7777 --dev-invites`, poi scrivere un nome
+nel terminale e premere Invio: l'host stampa il link.
+
+**Altre prove:**
+
+- **Subentro.** Aprire un secondo invito per lo stesso nome: la prima
+  finestra si chiude e la seconda ritrova il token.
+- **Rientro.** Staccare la rete del giocatore per qualche secondo: il client
+  rientra da solo con il token di sessione.
+- **UPnP.** Nel log dell'host: "porta aperta sul router con UPnP" e
+  l'indirizzo pubblico, oppure il motivo; dopo Ctrl+C la regola sparisce
+  dalla pagina UPnP del router. Da fuori casa (per esempio da un telefono
+  in hotspot) il link deve funzionare.
+- **Pinning.** `./gdr --join <host>:7777 --fp <impronta sbagliata> --name X`
+  si ferma subito con "impronta del certificato diversa".
+
+### Cosa resta aperto
+
+- **Link non cliccabili su Discord.** Discord rende cliccabili solo i link
+  http(s): l'invito si copia. In Fase 4 arriva nell'app un campo "incolla
+  invito".
+- **macOS.** Schema `gdr://` non registrato (serve il pacchetto `.app`
+  firmato, Fase 4); eseguibili non firmati.
+- **Verifiche su macchine vere.** La registrazione su Windows non è stata
+  provata su un PC Windows; UPnP non è stato provato su router diversi da
+  quello del master. NAT-PMP non c'è.
+- **NAT rigido.** Con doppio NAT o CGNAT da fuori non si entra: serve
+  IPv6, il port forwarding a mano (`--public`) o il relay previsto in Fase 4.
+- **Limiti per indirizzo** sui tentativi di connessione: non ci sono (il
+  limite di frequenza vale per connessione già aperta).
+- **Ticket e riavvio dell'host.** La chiave dei ticket e i token di
+  sessione si perdono a ogni riavvio: i giocatori rientrano con un nuovo
+  Unisciti. Arriverà con la persistenza.
+- **Dalle fasi precedenti, ancora aperti:** percorso calcolato sulla mappa
+  vera, visione di gruppo senza opzione da riga di comando, prestazioni su
+  mappe grandi, strumenti del master mancanti, persistenza, font della UI
+  (i nomi con lettere accentate possono vedersi male).
+
 ## Fase 2 – nebbia ✅
 
 Obiettivo: ogni giocatore vede solo ciò che vedono i suoi token o che ha già
