@@ -4,6 +4,7 @@
 //	gdr --join 192.168.1.10:7777 --fp <impronta> --name Alice
 //	gdr "gdr://join?addr=…&fp=…&ticket=…"            invito (anche dal clic sul link)
 //	gdr --register-scheme                             registra i link gdr:// (Windows, Linux)
+//	gdr --discord-setup                               configura il bot Discord
 package main
 
 import (
@@ -22,7 +23,6 @@ import (
 	"syscall"
 	"time"
 
-	"gdr/internal/bridge"
 	"gdr/internal/client"
 	"gdr/internal/netutil"
 	"gdr/internal/server"
@@ -47,6 +47,7 @@ type options struct {
 	link       *netutil.JoinLink // invito gdr:// passato come argomento
 	register   bool              // registra lo schema gdr:// ed esce
 	unregister bool              // toglie la registrazione ed esce
+	discordSet bool              // configura il bot Discord ed esce
 }
 
 func main() {
@@ -92,6 +93,10 @@ func run(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	if opts.discordSet {
+		return runDiscordSetup(ctx, os.Stderr)
+	}
+
 	if opts.host != "" {
 		return runHost(ctx, opts, log)
 	}
@@ -115,6 +120,7 @@ func parseFlags(args []string, out io.Writer) (options, error) {
 	fs.StringVar(&level, "log", "info", "livello di log: debug, info, warn, error")
 	fs.BoolVar(&opts.version, "version", false, "stampa la versione ed esce")
 	fs.BoolVar(&opts.register, "register-scheme", false, "associa i link gdr:// a questo eseguibile (Windows, Linux) ed esce")
+	fs.BoolVar(&opts.discordSet, "discord-setup", false, "configura il bot Discord (token, server, canale, master) ed esce; guida in docs/DISCORD.md")
 	fs.BoolVar(&opts.unregister, "unregister-scheme", false, "toglie l'associazione dei link gdr:// ed esce")
 	fs.Usage = func() {
 		fmt.Fprintln(out, "Uso:\n  gdr --host :7777 [--name Master] [--no-ui] [--public host:porta] [--no-upnp] [--dev-name-join]\n  gdr \"gdr://join?…\"   (invito ricevuto da Discord)\n  gdr --join host:porta --fp impronta --name Alice\n  gdr --register-scheme | --unregister-scheme\n  gdr --version\n\nOpzioni:")
@@ -140,7 +146,7 @@ func parseFlags(args []string, out io.Writer) (options, error) {
 		}
 		if opts.host != "" || opts.join != "" || opts.name != "" || opts.fp != "" ||
 			opts.noUI || opts.devNames || opts.devInv || opts.noUPnP || opts.public != "" ||
-			opts.register || opts.unregister {
+			opts.register || opts.unregister || opts.discordSet {
 			return options{}, errors.New("con un link gdr:// si può usare solo --log")
 		}
 		opts.link = &l
@@ -148,6 +154,12 @@ func parseFlags(args []string, out io.Writer) (options, error) {
 	}
 	if fs.NArg() > 0 {
 		return options{}, fmt.Errorf("argomenti inattesi: %v", fs.Args())
+	}
+	if opts.discordSet {
+		if opts.host != "" || opts.join != "" || opts.register || opts.unregister {
+			return options{}, errors.New("--discord-setup va da solo")
+		}
+		return opts, nil
 	}
 	if opts.register || opts.unregister {
 		if opts.register && opts.unregister {
@@ -271,7 +283,7 @@ func runHost(ctx context.Context, opts options, log *slog.Logger) error {
 	go func() {
 		defer close(exposeDone)
 		exposeHost(ctx, opts, port, &addrs, func(a []string) {
-			printJoinInfo(os.Stderr, opts.devNames, opts.devInv, cert.Fingerprint, a)
+			printJoinInfo(os.Stderr, opts.devNames, cert.Fingerprint, a)
 		}, log)
 	}()
 	defer func() {
@@ -279,22 +291,17 @@ func runHost(ctx context.Context, opts options, log *slog.Logger) error {
 		<-exposeDone // la porta sul router si richiude prima di uscire
 	}()
 
-	// Inviti: per ora solo dal terminale; il bot Discord arriva dopo.
-	if opts.devInv {
-		bridgeDone := make(chan struct{})
-		go func() {
-			defer close(bridgeDone)
-			b := bridge.NewConsole(os.Stdin, os.Stderr)
-			cfg := bridge.SessionConfig{Title: "GdR"}
-			if err := bridge.Run(ctx, b, cfg, inviteFunc(srv, cert.Fingerprint, &addrs), log); err != nil {
-				log.Error("inviti", "err", err)
-			}
-		}()
-		defer func() {
-			cancel()
-			<-bridgeDone
-		}()
-	}
+	// Inviti: dal bot Discord o, per le prove, dal terminale. In
+	// background, così la finestra del master non aspetta Discord.
+	invitesDone := make(chan struct{})
+	go func() {
+		defer close(invitesDone)
+		runInvites(ctx, opts, inviteFunc(srv, cert.Fingerprint, &addrs), log)
+	}()
+	defer func() {
+		cancel()
+		<-invitesDone // il bot chiude la sessione su Discord prima di uscire
+	}()
 
 	if opts.noUI {
 		select {

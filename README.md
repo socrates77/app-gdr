@@ -64,6 +64,21 @@ gdr.exe --register-scheme     # Windows
 Su macOS la registrazione arriverà con il pacchetto `.app` (Fase 4): per ora
 l'invito si apre da Terminale, `./gdr "gdr://join?…"` (con le virgolette).
 
+## Giocare con Discord
+
+Il master prepara una volta un bot Discord seguendo
+[docs/DISCORD.md](docs/DISCORD.md), poi lo configura:
+
+```sh
+./gdr --discord-setup
+```
+
+Da lì in poi, a ogni `./gdr --host :7777` il bot pubblica nel canale scelto
+il bottone **Unisciti** e crea il canale vocale. Un giocatore preme il
+bottone, riceve in privato il link d'invito e lo apre (Win+R su Windows,
+`xdg-open` su Linux, `./gdr "…"` dal Terminale su Mac). La prima volta il
+master deve approvarlo con il bottone **Approva**.
+
 ## Compilare e provare
 
 ```sh
@@ -72,8 +87,8 @@ go build -o gdr ./cmd/gdr
 
 ```sh
 # Master: avvia server e UI GM sulla porta 7777 (tutte le interfacce).
-# Finché non c'è il bot Discord, gli inviti si creano dal terminale: scrivi
-# il nome di un giocatore e premi Invio, l'host stampa il suo link.
+# Senza bot Discord, gli inviti si creano dal terminale: scrivi il nome di
+# un giocatore e premi Invio, l'host stampa il suo link.
 ./gdr --host :7777 --dev-invites
 
 # Giocatore: apre il link ricevuto (o ci clicca, se lo schema è registrato)
@@ -104,6 +119,7 @@ nome:
 | `--log livello` | `debug`, `info` (predefinito), `warn`, `error` |
 | `--version` | stampa la versione ed esce |
 | `gdr://join?…` | apre l'invito (unico argomento, eventualmente dopo `--log`): indirizzi dell'host, impronta e ticket sono nel link |
+| `--discord-setup` | configura il bot Discord (token nel portachiavi, server, canale, master) ed esce |
 | `--register-scheme` / `--unregister-scheme` | associa i link `gdr://` a questo eseguibile, o toglie l'associazione (Windows, Linux) |
 
 Mappa di prova: 20×15 con cinque stanze e porte (chiuse, una aperta, una

@@ -45,6 +45,13 @@ della roadmap porta una nuova versione minor.
 - Interfaccia `Bridge` per il servizio che fa entrare i giocatori (il bot
   Discord, in arrivo): a ogni richiesta l'host risponde con un link
   d'invito con gli indirizzi correnti, l'impronta e un ticket nuovo.
+- Bot Discord incorporato nell'host: pubblica la sessione con il bottone
+  **Unisciti**, crea e alla fine cancella il canale vocale, manda a ogni
+  giocatore in un messaggio privato il link d'invito da copiare. I giocatori
+  nuovi entrano dopo l'approvazione del master (bottoni Approva e Rifiuta),
+  che viene ricordata per le sessioni successive.
+- `gdr --discord-setup`: chiede token del bot e ID di server, canale e
+  master, li controlla con Discord e li salva. Guida in `docs/DISCORD.md`.
 - Opzione `--dev-invites` per l'host: scrivendo nel terminale il nome di un
   giocatore si ottiene il suo link d'invito, per le prove senza Discord.
 - Una seconda finestra dello stesso giocatore (nuovo invito o rientro)
@@ -71,6 +78,8 @@ della roadmap porta una nuova versione minor.
 - Pinning del certificato: il client accetta solo l'host con l'impronta
   attesa e smette di riprovare se il certificato è diverso. Nessuno sulla
   rete può leggere o alterare il traffico di gioco, né fingersi l'host.
+- Il token del bot sta nel portachiavi del sistema, mai su file né nei
+  log; il bot non chiede intent privilegiati.
 - Non si può più entrare al posto di un altro giocatore scrivendo il suo
   nome. Ticket e token di sessione non finiscono nei log; l'host conserva
   solo l'hash dei token di sessione.

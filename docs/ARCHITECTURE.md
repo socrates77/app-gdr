@@ -85,11 +85,11 @@ Un giocatore entra con due clic: il bottone su Discord e il link che riceve in p
 2. Il bot incorporato pubblica nel canale scelto un messaggio "Sessione aperta" con bottone **Unisciti**, e crea il canale vocale della sessione.
 3. Il giocatore clicca **Unisciti**. Discord recapita al bot un'interazione con l'ID utente già verificato.
 4. Il bot controlla che l'utente sia nella lista dei giocatori (o lo mette in attesa di approvazione del master).
-5. Il bot risponde con un messaggio effimero, visibile solo a lui, contenente il link `gdr://join?addr=...&ticket=...&fp=...` e il link al canale vocale.
+5. Il bot risponde con un messaggio effimero, visibile solo a lui, contenente il link `gdr://join?addr=...&ticket=...&fp=...` da copiare e il link al canale vocale.
    - `addr`: indirizzi candidati dell'host (IPv6, IP pubblico con porta mappata, IP LAN).
    - `ticket`: token firmato dall'host, monouso, scadenza 10 minuti, legato all'ID Discord.
    - `fp`: impronta SHA-256 del certificato dell'host, per il pinning.
-6. Il clic sul link apre l'app client (schema URI registrato all'installazione), che prova gli indirizzi in parallelo e tiene il primo che risponde.
+6. Il giocatore apre il link (schema URI registrato all'installazione; Discord non rende cliccabili i link `gdr://`, vedi Fase 3) e l'app client prova gli indirizzi in parallelo e tiene il primo che risponde.
 7. Il client presenta il ticket; l'host lo verifica, assegna il personaggio e invia la vista iniziale già filtrata dalla nebbia.
 8. Il giocatore entra nel canale vocale da Discord. A fine sessione il bot chiude il canale e invalida i ticket.
 
@@ -170,7 +170,15 @@ Lo stato condiviso ha un numero di versione: se un client perde messaggi, chiede
 
   UPnP si disattiva con `--no-upnp`. NAT-PMP non c'è: `goupnp` fa solo UPnP e servirebbe un'altra libreria. Lo valuteremo se qualche router lo richiede. Gli indirizzi correnti sono in `hostAddrs`, leggibile da altre goroutine.
 - **Bridge e inviti (implementati).** L'interfaccia `Bridge` è in `internal/bridge`, come sopra; rispetto alla prima stesura `SendTicket` e `Close` ricevono un `context.Context` ed è stato aggiunto `Refuse`, per dire al giocatore che ora non può entrare. L'ammissione dei giocatori sconosciuti (Approva/Rifiuta e lista salvata) sta dentro l'implementazione: `Invites` consegna solo chi può entrare. `bridge.Run` apre la sessione e serve le richieste una alla volta: per ognuna crea un link con gli indirizzi correnti (`hostAddrs`), l'impronta e un ticket nuovo legato all'ID utente, e lo manda con `SendTicket`. Se l'host non ha ancora indirizzi risponde con `Refuse` e un motivo leggibile; il link non va mai nei log. All'uscita chiude la sessione. Per le prove senza Discord c'è `bridge.Console`, attiva con `--dev-invites` sull'host: legge un nome per riga dal terminale e stampa il link. L'ID utente è derivato dal nome (`console-…`, mai numerico come un ID Discord), così lo stesso nome ritrova il proprio giocatore.
-- **Token del bot.** Il comando `gdr --discord-setup` chiede il token da terminale senza mostrarlo (`golang.org/x/term`) e lo salva nel portachiavi di sistema (`go-keyring`).
+- **Token del bot (implementato).** Il comando `gdr --discord-setup` chiede il token da terminale senza mostrarlo (`golang.org/x/term`) e lo salva nel portachiavi di sistema (`go-keyring`). Chiede poi gli ID di server, canale di testo e master, li controlla con Discord (token valido, canale di testo del server, master membro del server) e li salva. Rilanciato, Invio tiene i valori salvati.
+- **Bot Discord (implementato).** `internal/bridge/discordbot`, con `discordgo` e il solo intent non privilegiato `Guilds`. La guida per creare applicazione e bot è in `docs/DISCORD.md`.
+  - **Configurazione.** `discord.json` nella cartella di configurazione dell'utente (`os.UserConfigDir()/gdr`), scritto in modo atomico con permessi 0600: server, canale, ID del master e giocatori approvati (ID Discord, nome, data). Niente segreti nel file. Se manca, l'host parte lo stesso e lo scrive nel log.
+  - **Master.** È l'ID utente configurato: solo lui può premere Approva e Rifiuta. Anche lui può premere Unisciti, per provare.
+  - **Sessione.** All'avvio dell'host il bot crea un canale vocale nella stessa categoria del canale di testo (senza permesso Gestisci canali si gioca senza voce) e pubblica "Sessione aperta" con il bottone **Unisciti**. Ogni bottone porta un tag casuale della sessione: i bottoni delle sessioni vecchie rispondono "sessione chiusa". All'uscita il bot toglie il bottone e cancella il canale vocale.
+  - **Ingresso.** Un giocatore approvato che preme Unisciti riceve subito una risposta effimera rimandata; poi l'host crea il ticket e il bot sostituisce la risposta con il link. Uno nuovo fa comparire nel canale "X chiede di entrare" con Approva e Rifiuta, che menziona solo il master. Chi viene rifiutato non può richiedere fino alla sessione successiva. Fra due richieste dello stesso utente devono passare 10 secondi.
+  - **Concorrenza.** Le interazioni passano dal gestore del gateway a un canale e le elabora un solo loop, che possiede la lista dei giocatori. `SendTicket` e `Refuse` rispondono all'interazione indicata in `JoinRequest.Ref` (ID applicazione e token dell'interazione) senza toccare quello stato.
+  - **Segreti.** Il token dell'interazione è nell'URL delle richieste a Discord: gli errori di rete vengono ripuliti dall'URL prima di arrivare al log.
+- **Link da copiare.** Discord rende cliccabili solo i link `http(s)` e i bottoni-link accettano solo `http`, `https` e `discord`. Il link `gdr://` arriva quindi in un blocco di codice da copiare, con le istruzioni: Win+R su Windows, `xdg-open` su Linux, `gdr "…"` da Terminale su macOS. Decisione presa: niente pagine di rimando via http, che mostrerebbero il ticket in chiaro o un avviso per il certificato autofirmato. In Fase 4 arriva nell'app un campo "incolla invito".
 
 ## Modello mappa e nebbia di guerra
 
