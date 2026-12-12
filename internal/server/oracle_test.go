@@ -324,7 +324,10 @@ func TestOracleNoLeak(t *testing.T) {
 
 func runOracle(t *testing.T, seed int64, group bool, steps int) {
 	spawn := world.Pos{X: 1, Y: 1}
-	srv, err := New(Config{World: randomMap(t, seed), GMKey: testGMKey, Spawn: spawn, GroupVision: group, AllowNameJoin: true})
+	// L'oracolo manda centinaia di intent di fila: il limite di frequenza
+	// (provato in ratelimit_test.go) qui non deve intervenire.
+	srv, err := New(Config{World: randomMap(t, seed), GMKey: testGMKey, Spawn: spawn, GroupVision: group,
+		AllowNameJoin: true, RateLimit: 1 << 20, RateBurst: 1 << 20})
 	if err != nil {
 		t.Fatal(err)
 	}

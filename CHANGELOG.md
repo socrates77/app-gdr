@@ -78,6 +78,9 @@ della roadmap porta una nuova versione minor.
 - Pinning del certificato: il client accetta solo l'host con l'impronta
   attesa e smette di riprovare se il certificato è diverso. Nessuno sulla
   rete può leggere o alterare il traffico di gioco, né fingersi l'host.
+- Limite di frequenza per connessione: oltre 20 messaggi al secondo (con
+  raffiche fino a 40) i messaggi vengono scartati con il rifiuto
+  `rate_limited`, e un client che insiste viene scollegato.
 - Il token del bot sta nel portachiavi del sistema, mai su file né nei
   log; il bot non chiede intent privilegiati.
 - Non si può più entrare al posto di un altro giocatore scrivendo il suo

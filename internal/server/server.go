@@ -50,6 +50,12 @@ type Config struct {
 	HelloTimeout time.Duration
 	WriteTimeout time.Duration
 	OutQueue     int // messaggi in coda per connessione prima di scollegarla
+	// RateLimit e RateBurst limitano i messaggi da ogni client (al secondo
+	// e di fila); 0 = DefaultRateLimit e DefaultRateBurst. I messaggi
+	// oltre il limite sono scartati con un Reject; se il client ne manda
+	// più di RateBurst di fila oltre il limite viene scollegato.
+	RateLimit int
+	RateBurst int
 
 	// AllowNameJoin permette ai giocatori di entrare col solo nome, senza
 	// ticket: chiunque raggiunga l'host può prendere il posto di un altro.
@@ -99,6 +105,10 @@ type conn struct {
 	// giocatore entra da un'altra connessione: writeLoop chiude il WebSocket
 	// col motivo proto.CodeReplaced.
 	replaced chan struct{}
+	// limited si chiude (una volta, da readLoop) quando il client manda
+	// troppi messaggi: writeLoop chiude il WebSocket col motivo
+	// proto.CodeRateLimited.
+	limited chan struct{}
 
 	// Scritti dalla goroutine di Run prima che la connessione sia attiva.
 	player world.PlayerID
@@ -118,10 +128,11 @@ type joinReq struct {
 }
 
 type inbound struct {
-	c   *conn
-	seq uint64
-	msg proto.Message
-	err error // messaggio non decodificabile
+	c       *conn
+	seq     uint64
+	msg     proto.Message
+	err     error // messaggio non decodificabile
+	limited bool  // scartato perché oltre il limite di frequenza
 }
 
 // New crea un server; va avviato con Run.
@@ -149,6 +160,12 @@ func New(cfg Config) (*Server, error) {
 	}
 	if cfg.OutQueue == 0 {
 		cfg.OutQueue = DefaultOutQueue
+	}
+	if cfg.RateLimit == 0 {
+		cfg.RateLimit = DefaultRateLimit
+	}
+	if cfg.RateBurst == 0 {
+		cfg.RateBurst = DefaultRateBurst
 	}
 	if cfg.TicketTTL == 0 {
 		cfg.TicketTTL = DefaultTicketTTL
@@ -251,7 +268,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	c := &conn{ctx: ctx, cancel: cancel, out: make(chan []byte, s.cfg.OutQueue), replaced: make(chan struct{})}
+	c := &conn{ctx: ctx, cancel: cancel, out: make(chan []byte, s.cfg.OutQueue),
+		replaced: make(chan struct{}), limited: make(chan struct{})}
 	reply := make(chan *proto.Reject, 1)
 	select {
 	case s.joinCh <- joinReq{c: c, hello: hello, reply: reply}:
@@ -313,7 +331,14 @@ func (s *Server) writeDirect(ctx context.Context, ws *websocket.Conn, rej proto.
 	_ = ws.Write(wctx, websocket.MessageText, b)
 }
 
+// readLoop legge i messaggi del client e li passa alla goroutine di Run,
+// applicando il limite di frequenza: un messaggio oltre il limite arriva a
+// Run solo come "scartato" (per il Reject); oltre RateBurst scarti di fila
+// la connessione si chiude e da lì in poi non passa più nulla.
 func (s *Server) readLoop(c *conn, ws *websocket.Conn) {
+	b := newBucket(s.cfg.RateLimit, s.cfg.RateBurst, time.Now())
+	excess := 0 // messaggi scartati di fila
+	kicked := false
 	for {
 		rctx, cancel := context.WithTimeout(c.ctx, s.cfg.ReadTimeout)
 		typ, data, err := ws.Read(rctx)
@@ -321,10 +346,29 @@ func (s *Server) readLoop(c *conn, ws *websocket.Conn) {
 		if err != nil {
 			return
 		}
+		if kicked {
+			continue // si aspetta che writeLoop chiuda il WebSocket
+		}
 		in := inbound{c: c}
-		if typ != websocket.MessageText {
+		switch {
+		case !b.allow(time.Now()):
+			excess++
+			if excess > s.cfg.RateBurst {
+				kicked = true
+				s.log.Warn("client scollegato: troppi messaggi", "name", c.name, "player", c.player)
+				close(c.limited)
+				continue
+			}
+			// Solo il seq, per il Reject: il messaggio non arriva a Run.
+			in.limited = true
+			if typ == websocket.MessageText {
+				in.seq, _, _ = proto.Decode(data)
+			}
+		case typ != websocket.MessageText:
+			excess = 0
 			in.err = errors.New("messaggio binario")
-		} else {
+		default:
+			excess = 0
 			in.seq, in.msg, in.err = proto.Decode(data)
 		}
 		select {
@@ -346,6 +390,10 @@ func (s *Server) writeLoop(c *conn, ws *websocket.Conn) {
 			// Close manda il motivo al client e sblocca readLoop. Annullare
 			// il contesto prima chiuderebbe la connessione senza motivo.
 			ws.Close(websocket.StatusPolicyViolation, proto.CodeReplaced)
+			c.cancel()
+			return
+		case <-c.limited:
+			ws.Close(websocket.StatusPolicyViolation, proto.CodeRateLimited)
 			c.cancel()
 			return
 		case b := <-c.out:
@@ -572,6 +620,10 @@ func (s *Server) handleInbound(in inbound) {
 	c := in.c
 	if _, ok := s.conns[c]; !ok {
 		return // connessione già chiusa
+	}
+	if in.limited {
+		s.send(c, proto.Reject{Ref: in.seq, Code: proto.CodeRateLimited, Reason: "troppi messaggi: rallenta"})
+		return
 	}
 	if in.err != nil {
 		s.send(c, proto.Reject{Ref: in.seq, Code: proto.CodeBadRequest, Reason: "messaggio non valido"})

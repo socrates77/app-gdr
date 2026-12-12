@@ -76,7 +76,11 @@ const (
 	// CodeReplaced è il motivo di chiusura del WebSocket (non un Reject)
 	// quando lo stesso giocatore entra da un'altra connessione.
 	CodeReplaced = "replaced"
-	CodeInternal = "internal"
+	// CodeRateLimited è il motivo del Reject per un messaggio scartato
+	// perché il client ne manda troppi, e il motivo di chiusura del
+	// WebSocket se continua.
+	CodeRateLimited = "rate_limited"
+	CodeInternal    = "internal"
 )
 
 // Errori di decodifica.
