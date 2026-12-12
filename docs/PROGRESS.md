@@ -1,5 +1,41 @@
 # Avanzamento
 
+## Fase 4 – rifinitura (in corso)
+
+Obiettivo: le funzioni rimandate dalle fasi precedenti (luci, sfondi, note
+e trappole, salvataggi) e quello che serve per usare l'app fuori dalle prove
+(incolla invito, tiri su Discord, pacchetto per macOS). Versione in
+preparazione: `0.4.0`.
+
+### Piano dei passi
+
+Un branch per passo, nell'ordine:
+
+1. `fase4/versione` – versione `0.4.0-dev` e questo piano.
+2. `fase4/salvataggi` – salvataggi di campagna in `internal/store`: mappa,
+   token e nebbia di ogni giocatore.
+3. `fase4/luci` – luci con raggio, zone buie e scurovisione.
+4. `fase4/note-trappole` – note e trappole visibili solo al master.
+5. `fase4/ultimo-visto` – token "ultimo visto" sulle caselle esplorate.
+6. `fase4/sfondi-chunk` – immagini di sfondo per chunk, spedite solo quando
+   il chunk è scoperto, con cache sul client.
+7. `fase4/strumenti-master` – togliere token, velocità e visione dei PNG,
+   caricare mappe.
+8. `fase4/incolla-invito` – campo nell'app per incollare il link `gdr://`.
+9. `fase4/tiri-discord` – tiri di dado sull'host, pubblicati dal bot; i tiri
+   nascosti del master restano sull'host.
+10. `fase4/limiti-ip` – limiti per indirizzo sui tentativi di connessione.
+11. `fase4/font` – font della UI con le lettere accentate.
+12. `fase4/relay-valutazione` – documento di valutazione su relay o bot
+    centrale e Discord Social SDK.
+13. `fase4/macos-app` – pacchetto `.app` con `Info.plist` e schema `gdr://`
+    su macOS.
+14. `fase4/rilascio` – PROGRESS, CHANGELOG `0.4.0` e tag.
+
+Le scelte che si discostano da `docs/ARCHITECTURE.md` (formato dei
+salvataggi, nuove dipendenze, firma del pacchetto per macOS) si decidono
+all'inizio del passo che le riguarda.
+
 ## Fase 3 – Discord ✅
 
 Obiettivo: un giocatore entra con il bottone **Unisciti** su Discord e un
